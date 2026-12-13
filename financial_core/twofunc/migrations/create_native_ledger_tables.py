@@ -283,7 +283,95 @@ def run_migration(connection):
         )
     """)
 
+    existing_columns = {
+        row[1] for row in connection.exec_driver_sql(
+            "PRAGMA table_info(ledger_outbox)"
+        ).fetchall()
+    }
+    if "lease_owner" not in existing_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE ledger_outbox ADD COLUMN lease_owner TEXT"
+        )
+    if "lease_expires_at" not in existing_columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE ledger_outbox ADD COLUMN lease_expires_at TEXT"
+        )
+
+    connection.exec_driver_sql("""
+        CREATE INDEX IF NOT EXISTS ix_ledger_outbox_status_lease
+        ON ledger_outbox (status, lease_expires_at)
+    """)
+
     connection.exec_driver_sql("""
         CREATE INDEX IF NOT EXISTS ix_ledger_outbox_status_created
         ON ledger_outbox (status, created_at)
     """)
+
+    # AD004: Compensation records and global operation-ID protection.
+    connection.exec_driver_sql("""
+        CREATE TABLE IF NOT EXISTS ledger_compensations (
+            compensation_operation_id TEXT PRIMARY KEY,
+            original_operation_id TEXT NOT NULL UNIQUE,
+            reason TEXT NOT NULL,
+            FOREIGN KEY (original_operation_id)
+                REFERENCES ledger_operations(tx_id)
+        )
+    """)
+
+    connection.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS
+        trg_ledger_compensations_global_id_insert
+        BEFORE INSERT ON ledger_compensations
+        WHEN EXISTS (
+            SELECT 1 FROM ledger_operations
+            WHERE tx_id = NEW.compensation_operation_id
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'AD004: duplicate global operation ID');
+        END
+    """)
+
+    connection.exec_driver_sql("""
+        CREATE TRIGGER IF NOT EXISTS
+        trg_ledger_operations_global_id_insert
+        BEFORE INSERT ON ledger_operations
+        WHEN EXISTS (
+            SELECT 1 FROM ledger_compensations
+            WHERE compensation_operation_id = NEW.tx_id
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'AD004: duplicate global operation ID');
+        END
+    """)
+
+    # AD004: Enforce immutable committed ledger records.
+    immutable_tables = (
+        "ledger_operations",
+        "ledger_transfers",
+        "ledger_issuances",
+        "ledger_fee_payments",
+        "ledger_activity_records",
+        "ledger_compensations",
+    )
+
+    for table in immutable_tables:
+        connection.exec_driver_sql(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS
+            trg_{table}_immutable_update
+            BEFORE UPDATE ON {table}
+            BEGIN
+                SELECT RAISE(ABORT, 'AD004: committed ledger records are immutable');
+            END
+            """
+        )
+        connection.exec_driver_sql(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS
+            trg_{table}_immutable_delete
+            BEFORE DELETE ON {table}
+            BEGIN
+                SELECT RAISE(ABORT, 'AD004: committed ledger records are immutable');
+            END
+            """
+        )

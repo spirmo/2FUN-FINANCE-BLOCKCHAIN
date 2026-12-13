@@ -88,3 +88,27 @@ def run_migration(connection):
         )
 
     print("2FUNC release-state schema and ten initial stages are ready.")
+
+
+    # AD004: Protect committed release issuance records.
+    connection.exec_driver_sql(
+        """
+        CREATE TRIGGER IF NOT EXISTS
+        trg_release_issuance_records_immutable_update
+        BEFORE UPDATE ON release_issuance_records
+        BEGIN
+            SELECT RAISE(ABORT, 'AD004: release issuance records are immutable');
+        END
+        """
+    )
+
+    connection.exec_driver_sql(
+        """
+        CREATE TRIGGER IF NOT EXISTS
+        trg_release_issuance_records_immutable_delete
+        BEFORE DELETE ON release_issuance_records
+        BEGIN
+            SELECT RAISE(ABORT, 'AD004: release issuance records are immutable');
+        END
+        """
+    )
