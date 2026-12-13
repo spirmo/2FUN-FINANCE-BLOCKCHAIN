@@ -25,7 +25,7 @@ This snapshot is the reference for subsequent implementation planning.
 
 It does not, by itself, authorize deployment, minting, token issuance, or changes to an existing smart contract.
 
-Unresolved formulas and policies must remain explicitly unresolved until formally decided.
+Any formulas or policies not yet formally approved must remain explicitly unresolved until a formal decision is recorded.
 
 ## 1.1 Core Architecture Principles
 
@@ -125,7 +125,7 @@ Purpose:
 
 Value points are not the user's base points and must not replace the base-point history.
 
-The exact formula connecting `base_points`, the 2FUNC value index, and `value_points` remains subject to the formula decision recorded in Section 12.
+The approved value-based reward formula is recorded in Section 4.2 and must not alter the historical `base_points` record.
 
 ## 3.4 Settlement Units
 
@@ -139,7 +139,7 @@ The settlement result must not modify the historical `base_points` earned by a u
 
 A settlement operation must consume or close the corresponding eligible settlement entitlement so that it cannot be settled twice.
 
-The final technical field name and exact formula for settlement units remain implementation decisions.
+The approved computational settlement relationship is four eligible `value_points` to one Drika, with remainders below four carried forward. Remaining implementation decisions are limited to technical field names, precision and state handling; they must preserve this approved relationship.
 
 ---
 
@@ -149,52 +149,47 @@ The final technical field name and exact formula for settlement units remain imp
 
 The base reward for the same activity under the same reward-rule version remains fixed.
 
-If an activity has a base reward of 2,000 POINT, its base reward remains 2,000 POINT even if the value of 2FUNC later increases.
+A change in the 2FUNC value index must not silently rewrite the activity's base reward or historical base-point progression.
 
-Changes to the reward rules must be versioned. The system must be able to identify the reward-rule version applicable to an activity.
+Changes to reward rules must be versioned, and every activity must retain its applicable reward-rule version.
 
-## 4.2 Value-Based Reward Calculation
+## 4.2 Approved Value-Based Reward Formula
 
-The value-based reward can change as the applicable 2FUNC value index changes.
+The approved formula is:
 
-Illustrative example:
+`AdjustedReward = BaseReward * (ReferencePrice / CurrentPrice)`
 
-| Property | User A | User B |
-|---|---:|---:|
-| Activity | Same valid activity | Same valid activity |
-| Base reward | 2,000 POINT | 2,000 POINT |
-| 2FUNC reference value | $0.01 | $0.02 |
-| Value-based reward | 2,000 | 1,000 |
-| Base-point progression | 2,000 | 2,000 |
+This formula determines the value-based reward amount expressed in `value_points`.
 
-This example illustrates the intended distinction between progression and value-based reward calculation.
+- `BaseReward` is the fixed base reward defined by the applicable activity reward rule.
+- `ReferencePrice` is the approved reference index used by the applicable reward policy.
+- `CurrentPrice` is the current valid index observation used for that calculation.
+- `AdjustedReward` is the resulting value-based reward amount.
 
-The numbers are illustrative, not a finalized economic forecast.
+The formula does not change the user's base POINT history or the original BaseReward.
 
-For equivalent valid activities governed by the same base-reward rule, a change in 2FUNC value must not silently rewrite the base reward.
+The reference and current observations must use the approved index policy, including source, observation time and validity rules. Calculations must preserve the required numeric precision and must not introduce undocumented intermediate rounding.
+
+The confidential internal base price must never be exposed through public user interfaces, public APIs, public reports or user-facing reward explanations.
 
 ## 4.3 Transparent Calculation Records
 
-For each valid activity, the system should preserve at least:
+For every applicable activity and reward calculation, preserve:
 
-- Unique activity/event identifier.
-- User identifier.
-- Activity type.
-- Activity timestamp.
+- Unique activity/event identifier and user identifier.
+- Activity type and timestamp.
 - Applicable reward-rule version.
 - Base reward in POINT.
-- Applicable 2FUNC value index.
-- Value-index source and observation time.
-- Calculated value points.
+- Reference index value, source and observation time.
+- Current index value, source and observation time.
+- Calculated `value_points`.
 - Applicable UVI policy version.
-- Resulting settlement eligibility, where applicable.
-- Settlement status and settlement reference, when settled.
+- Calculation precision and relevant inputs.
+- Settlement eligibility, status and settlement reference, where applicable.
 
-A separate field representing an unexplained deduction is not required.
+Historical calculations must remain explainable. A later index observation must not silently rewrite a previously recorded calculation.
 
-The system should use the term `value_points` for the value-based reward amount rather than presenting the calculation as an arbitrary deduction from the user's base score.
-
----
+The term `value_points` identifies the value-based reward amount and must not be presented as a deduction from the user's base score.
 
 # 5. Activity Validation and Proven Fraud
 
@@ -204,150 +199,151 @@ A valid activity must be established before points are awarded.
 
 Activities that fail the required validity rules receive no points.
 
-This architecture does not require a separate points category for incomplete or invalid activities.
+## 5.2 Proven Fraud and Recovery
+When fraud is confirmed:
+- Fraudulent rewards not yet transferred to the user wallet must be reversed, and the applicable penalty must be imposed.
+- If a fraudulent reward has been transferred to the user wallet or spent, all ecosystem assets held by the user must be blocked pending final determination.
+- If the violation is proven and approved by the governance team, the original violation amount, applicable penalty and assessed damages must be allocated from the blocked assets.
+- Only the remaining excess balance may be released after the approved obligations have been allocated.
+- If blocked assets are insufficient, the outstanding balance must be recorded, and a portion of eligible future rewards and ecosystem assets must be allocated toward the outstanding principal, penalties and damages until the debt is fully settled.
+- Allocation from future rewards and assets must follow separately approved governance rules.
+- Reversal transactions must have unique identifiers, be idempotent and be linked to the original transaction where applicable.
+- Original transactions and historical records must never be deleted or overwritten.
+- Every allocation, repayment and release must be recorded as a new permanent ledger event.
+- Confiscation of blocked assets for the benefit of the ecosystem requires governing-board approval.
 
-## 5.2 Proven Fraud
+The exact penalty and damages formula, allocation rates, applicable deadlines and detailed adjudication procedure must follow separately approved governance rules; this snapshot does not invent numerical rates or formulas.
 
-When fraud is established under the applicable rules:
+Every correction, reversal, penalty, damages assessment, asset allocation, repayment, release or confiscation must be recorded as a new permanent ledger event.
 
-- The affected base-point achievements must be corrected.
-- The affected value-based rewards must be corrected.
-- Any affected rank or eligibility decision must be re-evaluated when required by the governing rules.
-- The correction must have a traceable reason, timestamp, reference and authorized decision.
-- The original event history must remain available for audit.
-
-Corrections must not silently erase historical records.
-
-If affected rewards have already been spent, settled, transferred or converted into assets, reversing the original score alone is insufficient.
-
-Recovery, debt, asset reversal or other remedies must follow a separately defined and authorized policy.
-
-No recovery mechanism may silently violate the token's supply or accounting rules.
-
----
-
+No recovery operation may silently bypass accounting integrity, transaction history or the 2FUNC supply cap.
 # 6. Point-to-Value Ratios
 
-The following ratios have been established as the current reference relationships.
+The following relationships are the approved computational reference ratios.
 
-## 6.1 Drika
+## 6.1 Drika and POINT
 
-**4 base POINT = 1 Drika**
+**4 eligible value_points = 1 Drika**
 
-This ratio is based on POINT in its canonical meaning: base points.
+For daily value-reward settlement, every four eligible `value_points` correspond computationally to one Drika.
 
-It must not be silently reinterpreted as four value points.
+POINT remains an activity and progression score, not a spendable or transferable asset.
 
-However, this base ratio alone does not establish that every base POINT is automatically and independently convertible into a spendable Drika.
+The conversion relationship does not make base POINT itself an economic asset and does not authorize settlement of ineligible base-point history.
 
-The settlement calculation must respect the distinction between base points and value points.
+A remainder smaller than four POINT must be carried forward and added to the next eligible day's value-point amount. It must never be silently discarded.
 
-UVI must define the eligible conversion basis and apply the appropriate policy without counting the same entitlement more than once.
+Settlement must not reduce or erase historical `base_points`.
 
-## 6.2 Drik
+## 6.2 SHIR and ΣSHIR
+
+The approved relationships are:
+
+- 1 SHIR = 250 Drika = 1,000 POINT.
+- 1 ΣSHIR = 10 SHIR = 2,500 Drika = 10,000 POINT.
+
+## 6.3 2FUNC
+
+The approved computational relationships are:
+
+- 1 2FUNC = 2 ΣSHIR.
+- 1 2FUNC = 5,000 Drika.
+- 1 2FUNC = 20,000 POINT under the established computational reference.
+
+These ratios describe the approved unit relationships. They do not make POINT spendable or independently authorize on-chain issuance.
+
+## 6.4 Drik
 
 **1 Drik = 2,000,000 2FUNC**
 
 This is the established reference ratio.
 
-Before implementation as an unconditional conversion guarantee, the system must distinguish between:
+All conversion and settlement operations must use the central approved conversion rules and preserve precision and remainder requirements.
 
-- A reference calculation ratio.
-- A fixed protocol conversion ratio.
-- A market price.
-- A redeemable or collateral-backed promise.
+## 6.5 Conversion and Accounting Boundaries
 
-If the ratio is intended to guarantee actual conversion into 2FUNC, the implementation must specify the source of the 2FUNC, the settlement mechanism, the available reserves or issuance authority, and the applicable supply-cap controls.
+Drika is simultaneously the value asset, the default settlement destination and the base unit of the central value ledger.
 
-The ratio must not provide a path to bypass the 2FUNC supply cap.
+All principal value-unit amounts must be computable and recordable in Drika.
 
-## 6.3 SHIR and ΣSHIR
+The total Drika supply relationship must remain consistent with the total 2FUNC supply and the approved Drika-to-2FUNC ratio.
 
-Current computational reference ratios:
-
-- 1 SHIR = 1,000 POINT.
-- 1 ΣSHIR = 10 SHIR.
-- 1 ΣSHIR = 10,000 POINT.
-- 1 2FUNC = 2 ΣSHIR.
-- 1 2FUNC = 20,000 POINT under the existing UVI computational reference.
-
-These ratios describe the established computational model.
-
-They do not automatically guarantee that every 20,000 base POINT can be converted into one on-chain 2FUNC.
-
-Actual conversion requires an eligible entitlement, the applicable UVI policy, settlement rules, issuance authorization and remaining supply capacity.
-
-Because base POINT and value points are separate concepts, the technical implementation must explicitly identify the correct calculation basis for each conversion rather than applying these ratios indiscriminately.
-
----
+Reference ratios do not independently authorize minting, redemption or supply-cap exceptions.
 
 # 7. Daily Settlement Window
 
-## 7.1 User Selection Window
+## 7.1 User Selection and Settlement Window
 
-The established proposed daily settlement schedule is:
+The approved daily user window is:
 
 - Opens: 22:30.
 - Closes: 23:30.
-- Automatic settlement: 24:00.
+- Automatic settlement fallback: 23:30–24:00.
 
-The settlement scheduler must use a defined reference time zone.
+The production time-zone identifier must be explicitly configured and used consistently by the backend, user interface, scheduled jobs and settlement records. Device-local time must not implicitly determine the settlement deadline.
 
-The time zone must be consistent across the backend, user interface, scheduled jobs and settlement records.
+## 7.2 User-Selectable Destinations
 
-The exact production time-zone identifier must be configured explicitly. It must not depend implicitly on the device's local time.
+The user may select any of the following five settlement destinations:
 
-## 7.2 User-Selected Settlement
+1. Drika.
+2. SHIR.
+3. ΣSHIR.
+4. 2FUNC.
+5. Drik.
 
-During the 22:30–23:30 window, the user may select one of four settlement destinations:
+The system must support both:
 
-1. Drika
-2. SHIR
-3. ΣSHIR
-4. 2FUNC
+- Saving a valid destination preference for subsequent days until the user changes it.
+- Selecting a destination manually for an individual day.
 
-The selection applies to the eligible settlement amount under the applicable UVI rules.
+If no valid destination is available for the applicable settlement, the default destination is Drika.
 
-A selection must be validated and recorded before the settlement deadline.
-
-The conversion result must be determined by the relevant conversion policy and must not be calculated using an unrelated or silently substituted ratio.
-
-Drik is not one of the four user-selectable destinations in this daily selection window.
+The selected destination and its applicable conversion policy must be recorded.
 
 ## 7.3 Automatic Settlement
 
-At 24:00, the system automatically settles eligible outstanding amounts for which no valid user-selected settlement has been completed.
-
-**The automatic settlement destination is always Drika.**
+If the user has not completed a valid settlement during the 22:30–23:30 window, the system automatically settles the eligible outstanding amount to Drika during 23:30–24:00.
 
 The automatic process must:
 
 - Identify eligible outstanding settlement entitlements.
 - Exclude amounts already successfully settled.
-- Exclude amounts currently being processed under a valid settlement request.
+- Exclude portions currently being processed under a valid request.
 - Apply the approved Drika settlement rule.
 - Record the resulting amount and settlement reference.
+- Preserve base-point history and value-point remainders.
 - Prevent duplicate execution.
-- Preserve the base-point history.
-- Respect applicable accounting and conversion policies.
 
-A user who misses the selection window must not be able to leave the same eligible settlement amount indefinitely pending merely by taking no action.
+## 7.4 Settlement Identity and Idempotency
 
-## 7.4 Idempotency and Duplicate Prevention
+Each daily settlement must have a unique identifier.
 
-Each settlement entitlement and settlement execution must have a unique identifier.
+Where applicable, each settlement portion, execution attempt and user-requested retry cycle must have its own identifier linked to the parent daily settlement.
 
-Repeated execution of the same scheduled job or repeated submission of the same request must not settle the same entitlement twice.
+Repeated requests, application restarts, network disconnections or scheduler re-execution must not cause a successfully settled portion to execute again.
 
-The settlement process should follow an explicit state transition, such as:
+## 7.5 Partial Failure and Retry Policy
 
-`PENDING -> PROCESSING -> SETTLED`
+If a settlement contains successful and unsuccessful portions, successful portions must remain completed. Only unsuccessful portions may be retried.
 
-Failed or interrupted processing must have a safe recovery path.
+If a transfer may have completed but its confirmation response was not received, the portion must enter `UNKNOWN`.
 
-A partially completed settlement must not be treated as a successful full settlement.
+For an `UNKNOWN` portion:
 
----
+- Inspect the authoritative ledger and transaction identifier.
+- Reconcile the actual transfer outcome.
+- Do not retry until the outcome has been determined.
+
+Each settlement cycle permits at most 10 automatic attempts.
+
+After 10 unsuccessful automatic attempts, the remaining portion stays `PENDING` until the user explicitly requests another retry.
+
+Each user retry request starts a new retry cycle with up to 10 automatic attempts. The process may continue through new user-requested cycles until settlement is complete.
+
+If three user-requested retry cycles have occurred without full completion, the issue must be reported to support.
+
+Every attempt and state transition must be traceable. No successful portion may be repeated during recovery.
 
 # 8. POINT Is Not Spendable
 
@@ -403,32 +399,51 @@ The example illustrates why score history and asset balances must remain separat
 
 # 9. Historical Growth and Value Index
 
-The value-based reward model must preserve sufficient historical information to explain how reward calculations changed over time.
+The value index used for reward calculations must follow the approved source-transition policy.
 
-The system should support reports such as:
+## 9.1 Before Official Exchange Listing
 
-- The 2FUNC value index applicable when a user joined.
-- The current 2FUNC value index.
-- The change between the two observations.
-- The reward-rule version applicable to each activity.
-- The base reward for an activity.
-- The value points calculated for that activity.
-- The effect of the value-index policy on the calculated reward.
-- Historical changes in the value index from system launch to the present.
+Before official listing of 2FUNC on recognized, reputable global exchanges, the internal approved base index determined by 2FUN is the applicable value-index source.
 
-The value index must have a defined source, timestamp, validity policy and historical record.
+The confidential base price is an internal calculation input. It must never be disclosed to users through public interfaces, APIs, reports or reward explanations.
 
-A market price and a protocol value index must not be assumed to be identical.
+## 9.2 After Official Exchange Listing
 
-If market price is used, the implementation must address unreliable observations, missing data, manipulation, short-term volatility and the policy used when no valid observation is available.
+After official listing on recognized, reputable global exchanges, the market index supplied through Tufan Exchange becomes the applicable source for new calculations.
 
-The exact index methodology and inverse reward formula remain open until formally approved.
+Tufan Exchange must prioritize CoinMarketCap and then use other available reputable price providers under its source policy.
 
-Historical activity records must not be rewritten whenever the current value index changes.
+The transition from the internal base index to the market index must have an explicitly recorded approval, effective date and time.
 
-New index observations affect calculations governed by the applicable policy. Historical corrections require an explicit authorized correction event.
+Historical base-index observations and calculations must remain preserved. The transition must not rewrite historical records or change the internal base price.
 
----
+## 9.3 Missing or Interrupted Market Data
+
+If no valid market price is available before official listing, the approved internal base index remains the applicable source.
+
+If the market data source becomes unavailable after listing, the fallback is the one-month average price obtained from Tufan Exchange and reputable price-provider websites under the approved fallback methodology.
+
+Source validity, observation time, missing-data status and fallback selection must be recorded.
+
+## 9.4 Permanent Index History
+
+Every index observation must be permanently preserved and must not be modified or deleted.
+
+For each daily reward calculation, record at least:
+
+- Index value.
+- Source/provider.
+- Observation and receipt time.
+- Recording time.
+- Applicable source-policy version.
+- Calculation basis and relevant reference observations.
+- Whether the observation was primary or fallback data.
+
+Reports must support historical comparison, including the index applicable when a user joined, the current applicable index and the history of index changes.
+
+New observations affect only calculations governed by the applicable policy. Historical corrections require a separate authorized correction event.
+
+Any authorized historical correction must be recorded as a separate append-only event linked to the original record. It must never modify, overwrite or delete the original observation or calculation record.
 
 # 10. UVI Responsibilities
 
@@ -510,49 +525,52 @@ The central EventBus must be used for the appropriate cross-component event comm
 
 ## 12.1 Maximum Supply
 
-The previously supplied total-supply figure is recorded as:
+The approved total 2FUNC supply is:
 
-`14441417005600`
+`14,441,417,005,600` base units.
 
-The exact digit grouping and human-readable presentation must be verified against the authoritative tokenomics decision before implementation.
-
-This snapshot does not reinterpret or silently normalize that number.
+The implementation must preserve the authoritative supply definition and must not exceed the approved maximum supply.
 
 ## 12.2 Ten-Stage Release Plan
 
-The established release-plan direction is:
+The planned supply release consists of 10 stages.
 
-- Divide the planned supply release into 10 stages.
-- Each successive stage must begin at least six months after the preceding stage.
+- Each stage represents 10% of the supply remaining after the preceding stage's allocation.
+- Each successive stage must begin at least six months after the preceding stage begins.
+- The next stage becomes eligible for release only after at least 90% of the preceding stage's issuance has been completed.
+- All stages together remain subject to the single approved maximum supply.
 
-The exact allocation amount or percentage for each stage, the stage-start reference date, unlock rules, and whether each stage represents minting, unlocking or distribution remain to be specified.
+The release mechanism must record stage identity, allocation, issuance progress, start time, eligibility and release authorization.
 
-A staged release schedule does not itself authorize supply beyond the maximum supply.
+Premine is zero. One hundred percent of the approved supply is sourced from mining.
+
+Stage allocation or release must not be confused with actual on-chain issuance. Every issuance must comply with the supply cap and authorized issuance process.
 
 ## 12.3 Allocation Versus Issuance
 
 The architecture must distinguish:
 
-- `allocated`: entitlement or allocation recorded by the internal system.
+- `allocated`: an entitlement or allocation recorded by the internal system.
 - `issued/minted`: 2FUNC actually created on-chain.
 - `transferred`: existing 2FUNC moved between accounts.
-- `burned`: 2FUNC destroyed under the applicable protocol rules.
+- `burned`: 2FUNC destroyed under applicable protocol rules.
 
-An internal allocation is not automatically an on-chain issuance.
+Internal allocation does not automatically constitute on-chain issuance.
 
-Actual issuance must comply with the contract's supply constraints.
+Burning must not automatically authorize re-minting unless an explicit approved protocol rule permits it.
 
-Burning tokens must not automatically authorize re-minting unless an explicit, approved protocol rule permits it.
+## 12.4 Supply Exhaustion and Outstanding Rewards
 
-## 12.4 Supply Exhaustion
+Eligible reward liabilities must ordinarily remain within the authorized supply-release capacity and must never authorize issuance beyond the maximum supply.
 
-Before implementation, the issuance policy must define what happens if eligible rewards exceed the remaining permitted issuance.
+If eligible reward liabilities exceed the currently available permitted issuance capacity:
 
-Possible policy choices include proportional scaling, deferral to a later period, or another explicitly approved method.
+1. First, use eligible ecosystem revenues to fund the outstanding obligations. These revenues include transaction gas fees, user upgrade fees, update fees and other approved ecosystem service or operational revenues.
+2. If those revenues are insufficient, the unpaid reward remains `PENDING` until the next supply stage becomes eligible and is released.
+3. The system must preserve the outstanding liability and its original entitlement history.
+4. No funding or deferral mechanism may authorize issuance beyond the maximum supply.
 
-No behavior is finalized by this snapshot.
-
-A reward calculation must not silently exceed the permitted issuance cap.
+Ecosystem revenue used to satisfy obligations is not permission to mint additional 2FUNC beyond the approved supply.
 
 ## 12.5 On-Chain and Off-Chain Boundary
 
@@ -561,17 +579,15 @@ The game and UVI should not place all gameplay and colony calculations directly 
 The intended separation is:
 
 `Game / Validated Activity`
-    -> `POINT Ledger`
-    -> `UVI Calculation`
-    -> `Approved Settlement and Issuance Policy`
-    -> `Authorized Issuance Interface`
-    -> `2FUNC Smart Contract`
+-> `POINT Ledger`
+-> `UVI Calculation`
+-> `Approved Settlement and Issuance Policy`
+-> `Authorized Issuance Interface`
+-> `2FUNC Smart Contract`
 
-The contract must enforce the applicable on-chain supply and authorization constraints.
+The contract must enforce applicable on-chain supply and authorization constraints.
 
 The mechanism used to authorize or relay eligible issuance must be specified and secured before deployment.
-
----
 
 # 13. Conversion Costs and Gas Fees
 
@@ -615,130 +631,180 @@ AI remains advisory-only.
 
 ---
 
-# 15. Unresolved Decisions — Must Not Be Invented
+# 15. Decision Status and Remaining Implementation Specifications
 
-The following items remain open and must be decided before their respective production implementations.
+The following economic decisions have been approved and are binding architectural rules for subsequent implementation. Implementation details not specified here must be completed without contradicting these decisions.
 
 ## 15.1 Value-Reward Formula
 
-The exact formula converting base reward and the applicable 2FUNC value index into `value_points` has not been finalized.
+Approved:
 
-An inverse relationship has been considered:
+`AdjustedReward = BaseReward * (ReferencePrice / CurrentPrice)`
 
-`Reward_new = Reward_base * Value_base / Value_new`
+The formula determines value-based `value_points`, not the user's base POINT history.
 
-This is a candidate formula, not a finalized rule.
+## 15.2 POINT-to-Drika Settlement
 
-The reference index, observation time, baseline, precision, rounding behavior and missing-data policy must be specified.
+Approved:
 
-## 15.2 Settlement Formula
+- Four eligible value_points correspond computationally to one Drika.
+- POINT is not a spendable or transferable asset.
+- A remainder smaller than four must carry forward to the next eligible day.
+- Base-point history must remain unchanged by settlement.
 
-The exact formula converting `value_points` into independent settlement units must be finalized.
+## 15.3 Value Index
 
-It must preserve the distinction between base POINT progression and value-based settlement.
+Approved source policy:
 
-The fixed reference ratio of 4 base POINT to 1 Drika must not be confused with a guarantee that every base POINT is automatically convertible.
+- Before recognized global exchange listing: 2FUN's approved internal base index.
+- After official listing: market index supplied by Tufan Exchange, prioritizing CoinMarketCap and then other reputable available providers.
+- Missing market data: one-month average from Tufan Exchange and reputable price-provider websites.
+- Index history is permanent, immutable and undeletable.
+- Source transition time and each daily calculation's index value, source, timestamps and calculation basis must be recorded.
+- The confidential base price must not be publicly disclosed.
 
-## 15.3 Conversion and Rounding
+## 15.4 Settlement Destinations and Timing
 
-The system must define:
+Approved destinations: Drika, SHIR, ΣSHIR, 2FUNC and Drik.
 
-- Numeric precision for each unit.
-- Minimum representable amounts.
-- Integer and fractional conversion behavior.
-- Rounding and remainder handling.
-- Consistent calculations across UVI, ledgers, exchange and contracts.
+Both persistent user preference and manual daily selection are supported. Drika is the default when no valid selection exists.
 
-Exact remainders must not be silently discarded.
+The user window is 22:30–23:30. Automatic Drika settlement follows during 23:30–24:00. The production time zone must be explicitly configured.
 
-## 15.4 Value Index
+## 15.5 Settlement Failure and Recovery
 
-The source and methodology of the 2FUNC value index remain to be approved.
+Approved:
 
-A market price must not be treated as a reliable protocol index without an explicit policy.
+- Preserve successful portions and retry only unsuccessful portions.
+- Use `UNKNOWN` when transfer completion is uncertain.
+- Reconcile the ledger and transaction identifier before any retry of an `UNKNOWN` portion.
+- Maximum 10 automatic attempts per cycle.
+- After 10 attempts, the remaining portion stays `PENDING` until a user retry request.
+- Each user retry request begins a new cycle of up to 10 automatic attempts.
+- Report to support after three unsuccessful user-requested retry cycles.
+- Use unique identifiers for daily settlements and, where applicable, portions, attempts and retry cycles.
+- Prevent duplicate execution across retries, restarts and disconnections.
 
-## 15.5 Settlement Time Zone
+## 15.6 Supply Release
 
-The production time-zone identifier for the daily 22:30–23:30 selection window and 24:00 automatic settlement must be configured explicitly.
+Approved:
 
-## 15.6 Failed or Interrupted Settlement
+- Ten stages.
+- Each stage is 10% of the supply remaining after the preceding stage's allocation.
+- At least six months between the start of successive stages.
+- At least 90% issuance completion of the preceding stage before the next stage is released.
+- Zero premine.
+- One hundred percent of supply sourced from mining.
+- The maximum supply must never be exceeded.
 
-Retry, rollback, reconciliation and recovery behavior must be defined without allowing duplicate settlement.
+## 15.7 Supply Shortage
 
-## 15.7 Supply Stages
+Approved: use eligible ecosystem service and operational revenues first. If these are insufficient, unpaid rewards remain `PENDING` until the next eligible release stage. No exception to the maximum supply is permitted.
 
-The amount or percentage assigned to each of the 10 release stages, and whether each stage is a mint, unlock or distribution, remain to be specified.
+## 15.8 Internal Ecosystem Valuation
 
-## 15.8 Supply Exhaustion
+The central value ledger is based on Drika, and the ecosystem determines the internal transactional value at which its value assets are accepted for eligible in-ecosystem transactions.
 
-The system must define the handling of eligible rewards when the remaining permitted issuance is insufficient.
+This internal transactional valuation is independent of the mathematical equivalent derived from the confidential base price.
 
-## 15.9 Drik and Drika Guarantees
+It is an internal ecosystem valuation policy, not by itself a public market price or a USD redemption promise.
 
-The established ratios are recorded, but any guaranteed redemption, reserve requirement, liquidity promise or on-chain conversion obligation must be specified separately.
+The confidential base price must not be exposed to users.
+
+## 15.9 Redemption, Reserve and External Liquidity Boundary
+
+Internal ecosystem valuation must not be interpreted as an automatic guarantee of external redemption, USD conversion, reserve backing or market liquidity.
+
+Any such external commitment must be governed only by its separately approved formal policy. This snapshot does not create or imply an additional redemption or reserve guarantee.
 
 ## 15.10 Previously Settled Rewards and Fraud
+Approved recovery principles:
+- Reverse fraudulent rewards not yet transferred to the user wallet and impose the applicable penalty.
+- If fraudulent rewards have been transferred to the user wallet or spent, block all ecosystem assets held by the user pending final determination.
+- Following proof of the violation and governance-team approval, allocate the original violation amount, applicable penalty and assessed damages from blocked assets.
+- Release only the excess balance remaining after the approved obligations have been allocated.
+- If blocked assets are insufficient, record the outstanding balance and allocate a portion of eligible future rewards and ecosystem assets toward settlement until the debt is fully paid.
+- Apply separately approved governance rules to the allocation of future rewards and assets.
+- Use uniquely identified, idempotent reversal transactions linked to original transactions where applicable.
+- Preserve all original transactions and historical records.
+- Require governing-board approval for confiscation for the benefit of the ecosystem.
+- Preserve evidence, decision history and the affected user opportunity to object before final determination.
+- Record every correction, reversal, allocation, repayment and release as a new permanent ledger event.
 
-A correction to base or value points does not automatically reverse a completed asset transfer or on-chain transaction.
+Penalty and damages formulas, allocation rates, deadlines and detailed adjudication procedures must follow separately approved governance rules; no numerical formula is invented here.
+## 15.11 Remaining Implementation Specifications
 
-A separate authorized recovery policy is required for such cases.
+Production implementation must still specify technical details such as the exact production time-zone identifier, provider validation thresholds, numerical representation and minimum asset precision, detailed retry-state transitions, issuance authorization and contract security.
 
----
+These specifications must implement the approved decisions above and must not reopen or contradict them without a formally approved architecture change.
 
 # 16. Consolidated Decisions
 
-The following decisions are recorded in this snapshot.
+The following decisions are approved and recorded in this snapshot.
 
-1. POINT means base points by default.
-2. Four base POINT equal one Drika as the established reference ratio.
-3. One Drik equals 2,000,000 2FUNC as the established reference ratio.
-4. The existing UVI computational references are:
-   - 1 SHIR = 1,000 POINT.
-   - 1 ΣSHIR = 10 SHIR.
-   - 1 ΣSHIR = 10,000 POINT.
-   - 1 2FUNC = 2 ΣSHIR.
-   - 1 2FUNC = 20,000 POINT under the existing computational reference.
-5. Base points determine progression and applicable rank eligibility.
-6. Value points are calculated using the approved value-based reward policy.
-7. UVI calculates independent settlement amounts from value points.
-8. POINT is not directly spendable.
-9. The five value assets for eligible in-ecosystem expenses are Drika, SHIR, ΣSHIR, 2FUNC and Drik.
-10. The daily user-selected settlement window is 22:30–23:30.
-11. The four user-selectable settlement destinations are Drika, SHIR, ΣSHIR and 2FUNC.
-12. At 24:00, eligible outstanding amounts without a completed user-selected settlement are automatically settled to Drika.
-13. The production time zone must be explicitly configured.
-14. Settlement must be traceable and protected against duplicate execution.
-15. Historical base-point progression must survive ordinary spending and settlement.
-16. Invalid activities receive no points.
-17. Proven fraud requires traceable correction of affected base and value-based rewards.
-18. Historical records must be preserved.
-19. 2FUNC issuance must comply with the approved maximum supply and issuance rules.
-20. The planned supply release consists of 10 stages, each beginning at least six months after the preceding stage.
-21. Internal allocation is distinct from actual on-chain issuance.
-22. The existing UVI infrastructure should be reused where appropriate.
-23. EventBus is the central mechanism for applicable cross-component event communication.
-24. Governance and approved rules have final policy authority; AI is advisory-only.
-25. Unresolved formulas and policies must not be treated as finalized merely because this snapshot exists.
-
----
+1. POINT means base activity and progression points unless explicitly qualified.
+2. Four eligible value_points correspond computationally to one Drika.
+3. POINT is not a spendable or transferable asset.
+4. A value_points remainder smaller than four carries forward to the next eligible day.
+5. One SHIR equals 250 Drika and 1,000 POINT.
+6. One ΣSHIR equals 10 SHIR, 2,500 Drika and 10,000 POINT.
+7. One 2FUNC equals 2 ΣSHIR, 5,000 Drika and 20,000 POINT under the computational reference.
+8. One Drik equals 2,000,000 2FUNC.
+9. Drika is the value asset, default settlement destination and base unit of the central value ledger.
+10. The approved value-reward formula is `AdjustedReward = BaseReward * (ReferencePrice / CurrentPrice)`.
+11. BaseReward and historical base-point progression remain distinct from value-based rewards.
+12. Before recognized global exchange listing, the approved internal base index is used.
+13. After official listing, Tufan Exchange supplies the market index, prioritizing CoinMarketCap and then other reputable available providers.
+14. Missing market data uses the approved one-month average fallback.
+15. Index history is permanent, immutable and undeletable, including source, timestamps and calculation basis.
+16. The confidential base price must never be exposed through public user-facing surfaces.
+17. Internal ecosystem transactional valuation is independent of the mathematical equivalent derived from the confidential base price.
+18. Internal valuation alone does not promise USD redemption, external liquidity or reserve backing.
+19. Settlement destinations are Drika, SHIR, ΣSHIR, 2FUNC and Drik.
+20. Users may save a destination preference or select a destination manually each day.
+21. Drika is the default destination when no valid selection exists.
+22. The user settlement window is 22:30–23:30, followed by automatic Drika settlement from 23:30–24:00.
+23. Production settlement time zone must be explicitly configured.
+24. Successful settlement portions are preserved; only failed portions are retried.
+25. An `UNKNOWN` transfer must be reconciled against the ledger and transaction identifier before retry.
+26. Each automatic retry cycle permits at most 10 attempts; a new cycle requires a user retry request.
+27. After three unsuccessful user-requested retry cycles, the issue is reported to support.
+28. Daily settlements and their portions, attempts and retry cycles must be uniquely traceable.
+29. Supply release consists of 10 stages, each representing 10% of the supply remaining after the preceding allocation.
+30. Successive stages start at least six months apart; the next stage requires at least 90% issuance completion of the preceding stage.
+31. Premine is zero and 100% of the approved supply is sourced from mining.
+32. Ecosystem revenues may fund outstanding reward obligations when permitted issuance capacity is insufficient.
+33. Remaining unpaid rewards stay `PENDING` until the next eligible release stage if ecosystem revenues are insufficient.
+34. The maximum supply must never be exceeded.
+35. Fraudulent rewards not yet transferred to the user wallet are reversed, and the applicable penalty is imposed.
+36. If fraudulent rewards have been transferred to the user wallet or spent, the user ecosystem assets are blocked pending final determination.
+37. If the violation is proven and approved by the governance team, the original violation amount, applicable penalty and assessed damages are allocated from blocked assets; only the remaining excess balance is released. If blocked assets are insufficient, the outstanding balance must be recorded and a portion of eligible future rewards and ecosystem assets must be allocated toward settlement until the debt is fully paid, under separately approved governance rules.
+38. Confiscation of blocked assets for the benefit of the ecosystem is separate from debt recovery and requires independent governing-board approval.
+39. Fraud decisions require evidence, traceability and an opportunity for the user to object before final determination.
+40. Historical records are preserved; corrections and recovery actions are recorded as new permanent events.
+41. Governance and approved rules retain final policy authority; AI remains advisory-only.
+42. Technical implementation specifications must comply with these approved economic decisions.
 
 # 17. Next Implementation Sequence
 
-The next work should proceed in focused steps.
+The next implementation work must follow the approved economic architecture and proceed in controlled stages.
 
-1. Confirm this snapshot as the architecture reference.
-2. Specify the exact UVI formula for calculating value points.
-3. Specify the conversion from value points to independent settlement units.
-4. Specify the daily settlement state machine and idempotency rules.
-5. Define the value-index source and historical observation policy.
-6. Define numeric precision and remainder handling.
-7. Integrate the rules into the existing UVI and ledger infrastructure.
-8. Specify issuance authorization and supply-cap enforcement for 2FUNC.
-9. Test calculations, settlement deadlines, duplicate requests, retries, corrections and supply-cap boundaries.
-10. Only then finalize the production smart-contract and deployment requirements.
+1. Confirm this snapshot as the economic architecture reference.
+2. Map the approved value-reward formula and index inputs to the existing UVI calculation path.
+3. Verify POINT remainder carry-forward and Drika-based settlement calculations.
+4. Implement the five settlement destinations, allowing users either to save a destination preference or manually select a destination each day.
+5. Configure the production time zone and the 22:30–23:30 user window and 23:30–24:00 automatic fallback.
+6. Implement settlement identifiers, partial-success preservation, `UNKNOWN` reconciliation and the approved retry cycles.
+7. Implement permanent value-index observations, source transitions and the approved missing-data fallback.
+8. Implement the ten-stage supply-release rules, issuance threshold and maximum-supply enforcement.
+9. Implement the approved supply-shortage funding and `PENDING` reward handling.
+10. Implement reversal and penalties for fraudulent rewards not yet transferred to the user wallet; ecosystem-asset blocking pending determination when rewards have been transferred or spent; and, upon proof of violation and governance-team approval, allocation of the violation amount, penalty and damages from blocked assets, releasing only the excess balance. If blocked assets are insufficient, record the outstanding balance and allocate a portion of eligible future rewards and ecosystem assets toward settlement until the debt is fully paid, under separately approved governance rules. Confiscation of blocked assets for the benefit of the ecosystem must remain a separate action and requires independent governing-board approval.
+11. Ensure internal ecosystem valuation is kept separate from confidential base-price disclosure and external redemption commitments.
+12. Validate calculations, accounting history, settlement recovery, fraud recovery and supply-cap boundaries using the existing source and test infrastructure.
+13. Complete remaining technical specifications and security reviews before production deployment.
 
-The implementation must remain consistent with the existing 2FUN architecture and must not create a parallel economic engine unnecessarily.
+Implementation must reuse the existing 2FUN and UVI architecture where appropriate. It must not create a parallel economic engine, duplicate ledger or competing source of truth.
 
----
+This architecture snapshot records approved design decisions. It does not assert that every described mechanism is already implemented, tested or production-verified.
 
 # End of Snapshot

@@ -294,8 +294,9 @@ class TwoFuncReleaseState:
         stage_number: int,
         amount: int,
         recorded_on: date,
+        transaction,
     ) -> None:
-        """Record an externally confirmed issuance; this method never mints."""
+        """Record issuance through the authoritative Native Ledger transaction."""
         if not isinstance(schedule, TwoFuncReleaseSchedule):
             raise ReleaseStateError("schedule must be a TwoFuncReleaseSchedule")
         if not isinstance(tx_id, str) or not tx_id.strip():
@@ -309,58 +310,45 @@ class TwoFuncReleaseState:
         if not isinstance(recorded_on, date) or isinstance(recorded_on, datetime):
             raise ReleaseStateError("recorded_on must be a date")
 
-        allocation = schedule.stage(stage_number).amount * BASE_UNITS_PER_2FUNC
-        with self._connection() as connection:
-            stage = connection.execute(
-                """
-                SELECT started_on, issued_amount
-                FROM release_stage_state WHERE stage_number = ?
-                """,
-                (stage_number,),
-            ).fetchone()
-
-            if stage["started_on"] is None:
-                raise ReleaseStateError("cannot record issuance for an inactive stage")
-            if _parse_date(stage["started_on"]) > recorded_on:
-                raise ReleaseStateError("issuance date cannot precede stage activation")
-            if amount > allocation - int(stage["issued_amount"]):
-                raise ReleaseStateError("issuance would exceed this stage's allocation")
-
-            try:
-                connection.execute(
-                    """
-                    INSERT INTO release_issuance_records
-                        (tx_id, stage_number, amount, recorded_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        tx_id,
-                        stage_number,
-                        str(amount),
-                        datetime.now(timezone.utc).isoformat(),
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise ReleaseStateError(
-                    "duplicate issuance transaction ID or invalid issuance record"
-                ) from exc
-
-            new_stage_total = int(stage["issued_amount"]) + amount
-            connection.execute(
-                """
-                UPDATE release_stage_state
-                SET issued_amount = ?
-                WHERE stage_number = ?
-                """,
-                (str(new_stage_total), stage_number),
+        if transaction.get_release_issuance(tx_id) is not None:
+            raise ReleaseStateError(
+                "duplicate issuance transaction ID or invalid issuance record"
             )
 
-            rows = connection.execute(
-                "SELECT issued_amount FROM release_stage_state"
-            ).fetchall()
-            total_issued = sum(int(row["issued_amount"]) for row in rows)
-            if total_issued > MAX_SUPPLY_BASE_UNITS:
-                raise ReleaseStateError("recorded issuance exceeds the global supply cap")
+        stage = transaction.get_release_stage_state(stage_number)
+        if stage is None:
+            raise ReleaseStateError("release stage does not exist")
+        if stage["started_on"] is None:
+            raise ReleaseStateError("cannot record issuance for an inactive stage")
+        if _parse_date(stage["started_on"]) > recorded_on:
+            raise ReleaseStateError("issuance date cannot precede stage activation")
+
+        allocation = schedule.stage(stage_number).amount * BASE_UNITS_PER_2FUNC
+        current_stage_total = int(stage["issued_amount"])
+
+        if amount > allocation - current_stage_total:
+            raise ReleaseStateError("issuance would exceed this stage's allocation")
+
+        total_issued = 0
+        for number in range(1, STAGE_COUNT + 1):
+            state = transaction.get_release_stage_state(number)
+            if state is None:
+                raise ReleaseStateError("release stage does not exist")
+            total_issued += int(state["issued_amount"])
+
+        if total_issued + amount > MAX_SUPPLY_BASE_UNITS:
+            raise ReleaseStateError("recorded issuance exceeds the global supply cap")
+
+        transaction.record_release_issuance(
+            tx_id,
+            stage_number,
+            amount,
+            datetime.now(timezone.utc).isoformat(),
+        )
+        transaction.set_release_stage_issued_amount(
+            stage_number,
+            current_stage_total + amount,
+        )
 
     def issuance_record(self, tx_id: str) -> dict | None:
         """Return a persisted issuance record by transaction ID."""

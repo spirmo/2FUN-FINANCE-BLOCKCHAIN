@@ -1,6 +1,9 @@
+import hashlib
+import json
+from datetime import datetime, timezone
+
 """SQLite-backed persistent native 2FUNC ledger."""
 
-import sqlite3
 
 from financial_core.blockchain.native_ledger import (
     DuplicateTransaction,
@@ -23,251 +26,73 @@ class SQLiteNativeLedger(NativeLedger):
         if not isinstance(db_path, str) or not db_path.strip():
             raise LedgerError("a non-empty SQLite database path is required")
 
+        from platform_core.native_ledger.engine import NativeLedgerEngine
+        from platform_core.native_ledger.adapters.finance import FinanceLedgerAdapter
+        from financial_core.twofunc.supply import drika_to_base_units
+
         self._db_path = db_path
-        self._db = sqlite3.connect(db_path, timeout=30)
-        self._db.execute("PRAGMA foreign_keys = ON")
-        self._db.execute("PRAGMA journal_mode = WAL")
-        self._create_schema()
+        self._adapter = FinanceLedgerAdapter(
+            NativeLedgerEngine.for_database_path(db_path),
+            drika_to_base_units=drika_to_base_units,
+        )
 
-        initialized = self._db.execute(
-            "SELECT value FROM ledger_meta WHERE key = 'initialized'"
-        ).fetchone()
+        try:
+            self._adapter.prepare_storage()
+            state = self._adapter.load_ledger_state()
 
-        if initialized:
-            super().__init__()
-            self._load_state()
-        else:
-            super().__init__(initial_balances)
-            self._persist_state()
+            if state.get("initialized") == "1":
+                self._load_state()
+            else:
+                super().__init__(initial_balances)
+                with self._adapter.transaction() as transaction:
+                    self._persist_state(transaction=transaction)
 
-    def _create_schema(self):
-        with self._db:
-            self._db.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS ledger_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL
-                );
+        except ValueError as exc:
+            self._adapter.close()
+            raise LedgerError(str(exc)) from exc
+        except BaseException:
+            self._adapter.close()
+            raise
 
-                CREATE TABLE IF NOT EXISTS ledger_balances (
-                    account TEXT PRIMARY KEY,
-                    amount TEXT NOT NULL CHECK (length(amount) > 0 AND amount NOT GLOB '*[^0-9]*')
-                );
 
-                CREATE TABLE IF NOT EXISTS ledger_transfers (
-                    tx_id TEXT PRIMARY KEY,
-                    sender TEXT NOT NULL,
-                    recipient TEXT NOT NULL,
-                    amount TEXT NOT NULL CHECK (length(amount) > 0 AND amount NOT GLOB '*[^0-9]*' AND ltrim(amount, '0') <> '')
-                );
+    def _load_state(self, transaction=None):
+        from financial_core.twofunc.supply import MAX_SUPPLY_BASE_UNITS
 
-                CREATE TABLE IF NOT EXISTS ledger_issuances (
-                    tx_id TEXT PRIMARY KEY,
-                    recipient TEXT NOT NULL,
-                    amount TEXT NOT NULL CHECK (length(amount) > 0 AND amount NOT GLOB '*[^0-9]*' AND ltrim(amount, '0') <> '')
-                );
-
-                CREATE TABLE IF NOT EXISTS ledger_fee_payments (
-                    tx_id TEXT PRIMARY KEY,
-                    payer TEXT NOT NULL,
-                    transfer_recipient TEXT NOT NULL,
-                    fee_recipient TEXT NOT NULL,
-                    operation_type TEXT NOT NULL,
-                    resource_units INTEGER NOT NULL,
-                    fee_drika TEXT NOT NULL CHECK (length(fee_drika) > 0 AND fee_drika NOT GLOB '*[^0-9]*'),
-                    fee_base_units TEXT NOT NULL CHECK (length(fee_base_units) > 0 AND fee_base_units NOT GLOB '*[^0-9]*')
-                );
-                """
-            )
-
-        self._migrate_numeric_columns()
-
-    def _migrate_numeric_columns(self):
-        """Safely migrate monetary columns to exact decimal TEXT storage."""
-        tables = {
-            "ledger_balances": {
-                "columns": ("account", "amount"),
-                "numeric": ("amount",),
-                "schema": """
-                    CREATE TABLE {table} (
-                        account TEXT PRIMARY KEY,
-                        amount TEXT NOT NULL
-                            CHECK (
-                                length(amount) > 0
-                                AND amount NOT GLOB '*[^0-9]*'
-                            )
-                    )
-                """,
-            },
-            "ledger_transfers": {
-                "columns": ("tx_id", "sender", "recipient", "amount"),
-                "numeric": ("amount",),
-                "schema": """
-                    CREATE TABLE {table} (
-                        tx_id TEXT PRIMARY KEY,
-                        sender TEXT NOT NULL,
-                        recipient TEXT NOT NULL,
-                        amount TEXT NOT NULL
-                            CHECK (
-                                length(amount) > 0
-                                AND amount NOT GLOB '*[^0-9]*'
-                                AND ltrim(amount, '0') <> ''
-                            )
-                    )
-                """,
-            },
-            "ledger_issuances": {
-                "columns": ("tx_id", "recipient", "amount"),
-                "numeric": ("amount",),
-                "schema": """
-                    CREATE TABLE {table} (
-                        tx_id TEXT PRIMARY KEY,
-                        recipient TEXT NOT NULL,
-                        amount TEXT NOT NULL
-                            CHECK (
-                                length(amount) > 0
-                                AND amount NOT GLOB '*[^0-9]*'
-                                AND ltrim(amount, '0') <> ''
-                            )
-                    )
-                """,
-            },
-            "ledger_fee_payments": {
-                "columns": (
-                    "tx_id", "payer", "transfer_recipient",
-                    "fee_recipient", "operation_type", "resource_units",
-                    "fee_drika", "fee_base_units",
-                ),
-                "numeric": ("fee_drika", "fee_base_units"),
-                "schema": """
-                    CREATE TABLE {table} (
-                        tx_id TEXT PRIMARY KEY,
-                        payer TEXT NOT NULL,
-                        transfer_recipient TEXT NOT NULL,
-                        fee_recipient TEXT NOT NULL,
-                        operation_type TEXT NOT NULL,
-                        resource_units INTEGER NOT NULL,
-                        fee_drika TEXT NOT NULL
-                            CHECK (
-                                length(fee_drika) > 0
-                                AND fee_drika NOT GLOB '*[^0-9]*'
-                            ),
-                        fee_base_units TEXT NOT NULL
-                            CHECK (
-                                length(fee_base_units) > 0
-                                AND fee_base_units NOT GLOB '*[^0-9]*'
-                            )
-                    )
-                """,
-            },
-        }
-
-        with self._db:
-            for table, spec in tables.items():
-                info = self._db.execute(
-                    f"PRAGMA table_info({table})"
-                ).fetchall()
-
-                declared_types = {
-                    row[1]: row[2].upper()
-                    for row in info
-                }
-
-                if not info:
-                    raise LedgerError(
-                        f"cannot migrate missing table: {table}"
-                    )
-
-                if all(
-                    declared_types.get(column) == "TEXT"
-                    for column in spec["numeric"]
-                ):
-                    continue
-
-                temporary = f"{table}__exact_text_migration"
-
-                self._db.execute(
-                    f"DROP TABLE IF EXISTS {temporary}"
-                )
-                self._db.execute(
-                    spec["schema"].format(table=temporary)
-                )
-
-                columns = spec["columns"]
-                column_sql = ", ".join(columns)
-                select_parts = [
-                    f"CAST({column} AS TEXT)"
-                    if column in spec["numeric"]
-                    else column
-                    for column in columns
-                ]
-                select_sql = ", ".join(select_parts)
-
-                self._db.execute(
-                    f"""
-                    INSERT INTO {temporary} ({column_sql})
-                    SELECT {select_sql} FROM {table}
-                    """
-                )
-
-                self._db.execute(f"DROP TABLE {table}")
-                self._db.execute(
-                    f"ALTER TABLE {temporary} RENAME TO {table}"
-                )
-
-    def _load_state(self):
-        from financial_core.twofunc.supply import (
-            MAX_SUPPLY_BASE_UNITS,
+        state = (
+            transaction.load_ledger_state()
+            if transaction is not None
+            else self._adapter.load_ledger_state()
         )
 
         balances = {
             account: int(amount)
-            for account, amount in self._db.execute(
-                "SELECT account, amount FROM ledger_balances"
-            )
+            for account, amount in state["balances"]
         }
 
-        issued_row = self._db.execute(
-            "SELECT value FROM ledger_meta WHERE key = 'issued_supply'"
-        ).fetchone()
-
-        if not issued_row:
+        issued_value = state.get("issued_supply")
+        if issued_value is None:
             raise LedgerError("persistent ledger has no issued-supply record")
 
-        issued_supply = int(issued_row[0])
-
+        issued_supply = int(issued_value)
         if issued_supply < 0 or issued_supply > MAX_SUPPLY_BASE_UNITS:
             raise LedgerError("persistent issued supply is outside the supply cap")
-
         if sum(balances.values()) != issued_supply:
-            raise LedgerError(
-                "persistent balances do not match issued supply"
-            )
+            raise LedgerError("persistent balances do not match issued supply")
 
         super().__init__(balances)
         self._issued_supply = issued_supply
 
-        for tx_id, sender, recipient, amount in self._db.execute(
-            "SELECT tx_id, sender, recipient, amount FROM ledger_transfers"
-        ):
+        for tx_id, sender, recipient, amount in state["transfers"]:
             self._transactions[tx_id] = Transfer(
                 tx_id, sender, recipient, int(amount)
             )
 
-        for tx_id, recipient, amount in self._db.execute(
-            "SELECT tx_id, recipient, amount FROM ledger_issuances"
-        ):
+        for tx_id, recipient, amount in state["issuances"]:
             self._issuances[tx_id] = Issuance(
                 tx_id, recipient, int(amount)
             )
 
-        for row in self._db.execute(
-            """
-            SELECT tx_id, payer, transfer_recipient, fee_recipient,
-                   operation_type, resource_units, fee_drika, fee_base_units
-            FROM ledger_fee_payments
-            """
-        ):
+        for row in state["fee_payments"]:
             tx_id, payer, recipient, fee_recipient, op, units, drika, base = row
             self._fee_payments[tx_id] = FeePayment(
                 tx_id=tx_id,
@@ -284,87 +109,80 @@ class SQLiteNativeLedger(NativeLedger):
         issuance_ids = set(self._issuances)
 
         if transfer_ids & issuance_ids:
-            raise LedgerError(
-                "persistent ledger reuses a transaction ID"
-            )
-
+            raise LedgerError("persistent ledger reuses a transaction ID")
         if set(self._fee_payments) - transfer_ids:
-            raise LedgerError(
-                "persistent fee record has no corresponding transfer"
+            raise LedgerError("persistent fee record has no corresponding transfer")
+
+    def _persist_state(self, previous_state=None, transaction=None):
+        """Persist changes through the typed Native Ledger transaction."""
+        if transaction is None:
+            raise LedgerError("an active Native Ledger transaction is required")
+
+        if previous_state is None:
+            old_balances = {}
+            old_transactions = {}
+            old_issuances = {}
+            old_fee_payments = {}
+            old_supply = None
+        else:
+            (
+                old_balances,
+                old_supply,
+                old_transactions,
+                old_issuances,
+                old_fee_payments,
+            ) = previous_state
+
+        for old_records, current_records, label in (
+            (old_transactions, self._transactions, "transfer"),
+            (old_issuances, self._issuances, "issuance"),
+            (old_fee_payments, self._fee_payments, "fee"),
+        ):
+            for record_id, old_record in old_records.items():
+                if current_records.get(record_id) != old_record:
+                    raise LedgerError(f"existing {label} records are immutable")
+
+        for account in old_balances.keys() - self._balances.keys():
+            transaction.delete_balance(account)
+
+        for account, amount in self._balances.items():
+            if old_balances.get(account) != amount:
+                transaction.set_balance(account, amount)
+
+        for tx_id, item in self._transactions.items():
+            if tx_id not in old_transactions:
+                transaction.insert_operation(tx_id, "TRANSFER")
+                transaction.insert_transfer(
+                    tx_id, item.sender, item.recipient, item.amount
+                )
+
+        for tx_id, item in self._issuances.items():
+            if tx_id not in old_issuances:
+                transaction.insert_operation(tx_id, "ISSUANCE")
+                transaction.insert_issuance(
+                    tx_id, item.recipient, item.amount
+                )
+
+        for tx_id, item in self._fee_payments.items():
+            if tx_id not in old_fee_payments:
+                transaction.insert_fee_payment((
+                    item.tx_id,
+                    item.payer,
+                    item.transfer_recipient,
+                    item.fee_recipient,
+                    item.operation_type,
+                    item.resource_units,
+                    item.fee_drika,
+                    item.fee_base_units,
+                ))
+
+        if old_supply != self._issued_supply:
+            transaction.set_ledger_meta(
+                "issued_supply", str(self._issued_supply)
             )
 
-    def _persist_state(self):
-        """Persist a complete state snapshot in one SQLite transaction."""
-        with self._db:
-            self._db.execute("DELETE FROM ledger_balances")
-            self._db.execute("DELETE FROM ledger_transfers")
-            self._db.execute("DELETE FROM ledger_issuances")
-            self._db.execute("DELETE FROM ledger_fee_payments")
+        transaction.set_ledger_meta("initialized", "1")
 
-            self._db.executemany(
-                "INSERT INTO ledger_balances(account, amount) VALUES (?, ?)",
-                [(account, str(amount)) for account, amount in sorted(self._balances.items())],
-            )
-
-            self._db.executemany(
-                """
-                INSERT INTO ledger_transfers(tx_id, sender, recipient, amount)
-                VALUES (?, ?, ?, ?)
-                """,
-                [
-                    (tx.tx_id, tx.sender, tx.recipient, str(tx.amount))
-                    for tx in self._transactions.values()
-                ],
-            )
-
-            self._db.executemany(
-                """
-                INSERT INTO ledger_issuances(tx_id, recipient, amount)
-                VALUES (?, ?, ?)
-                """,
-                [
-                    (item.tx_id, item.recipient, str(item.amount))
-                    for item in self._issuances.values()
-                ],
-            )
-
-            self._db.executemany(
-                """
-                INSERT INTO ledger_fee_payments(
-                    tx_id, payer, transfer_recipient, fee_recipient,
-                    operation_type, resource_units, fee_drika, fee_base_units
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        item.tx_id,
-                        item.payer,
-                        item.transfer_recipient,
-                        item.fee_recipient,
-                        item.operation_type,
-                        item.resource_units,
-                        item.fee_drika,
-                        item.fee_base_units,
-                    )
-                    for item in self._fee_payments.values()
-                ],
-            )
-
-            self._db.execute(
-                """
-                INSERT INTO ledger_meta(key, value)
-                VALUES ('issued_supply', ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """,
-                (str(self._issued_supply),),
-            )
-            self._db.execute(
-                """
-                INSERT INTO ledger_meta(key, value)
-                VALUES ('initialized', '1')
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                """
-            )
 
     def _snapshot_memory(self):
         return (
@@ -384,22 +202,70 @@ class SQLiteNativeLedger(NativeLedger):
             self._fee_payments,
         ) = snapshot
 
-    def _run_persisted(self, operation, *args, **kwargs):
-        """Refresh and persist a mutation under a SQLite write lock."""
-        snapshot = self._snapshot_memory()
-        try:
-            # Serialize writers before reading the latest ledger state.
-            self._db.execute("BEGIN IMMEDIATE")
-            self._load_state()
 
-            result = operation(*args, **kwargs)
-            self._persist_state()
+    def _run_persisted(
+        self,
+        operation,
+        *args,
+        _before_operation=None,
+        _before_commit=None,
+        **kwargs,
+    ):
+        """Run ledger and related writes in one Native Ledger transaction."""
+        snapshot = self._snapshot_memory()
+
+        try:
+            with self._adapter.transaction() as transaction:
+                self._load_state(transaction=transaction)
+                persisted_snapshot = self._snapshot_memory()
+
+                if _before_operation is not None:
+                    _before_operation(transaction)
+
+                result = operation(*args, **kwargs)
+
+                self._persist_state(
+                    previous_state=persisted_snapshot,
+                    transaction=transaction,
+                )
+
+                if _before_commit is not None:
+                    _before_commit(transaction, result)
+
             return result
-        except Exception:
-            if self._db is not None and self._db.in_transaction:
-                self._db.rollback()
+
+        except BaseException:
             self._restore_memory(snapshot)
             raise
+
+    def issue_to_atomic(
+        self,
+        tx_id: str,
+        recipient: str,
+        amount: int,
+        *,
+        before_commit,
+        before_operation=None,
+    ) -> Issuance:
+        """Issue once and execute related writes in one SQLite transaction."""
+        if not callable(before_commit):
+            raise LedgerError("before_commit must be callable")
+        if before_operation is not None and not callable(before_operation):
+            raise LedgerError("before_operation must be callable")
+
+        def issue_or_reuse():
+            existing = self._issuances.get(tx_id)
+            if existing is not None:
+                return existing
+            return super(SQLiteNativeLedger, self).issue_to(
+                tx_id, recipient, amount
+            )
+
+        return self._run_persisted(
+            issue_or_reuse,
+            _before_operation=before_operation,
+            _before_commit=before_commit,
+        )
 
     def issue_to(self, tx_id: str, recipient: str, amount: int) -> Issuance:
         return self._run_persisted(
@@ -417,8 +283,122 @@ class SQLiteNativeLedger(NativeLedger):
             )
         return super().transfer(tx)
 
-    def transfer(self, tx: Transfer) -> Transfer:
-        return self._run_persisted(self._transfer_current_state, tx)
+    def transfer(
+        self,
+        tx: Transfer,
+        *,
+        outbox_destination=None,
+        outbox_payload=None,
+    ) -> Transfer:
+        """Execute or replay a transfer and optionally enqueue external delivery."""
+        if not isinstance(tx, Transfer):
+            raise LedgerError("transfer must be a Transfer instance")
+
+        if (outbox_destination is None) != (outbox_payload is None):
+            raise LedgerError(
+                "outbox_destination and outbox_payload must be provided together"
+            )
+
+        request_data = {
+            "tx_id": tx.tx_id,
+            "sender": tx.sender,
+            "recipient": tx.recipient,
+            "amount": tx.amount,
+        }
+
+        outbox_payload_json = None
+        if outbox_destination is not None:
+            if (
+                not isinstance(outbox_destination, str)
+                or not outbox_destination.strip()
+            ):
+                raise LedgerError("outbox destination must be a non-empty string")
+            if not isinstance(outbox_payload, dict):
+                raise LedgerError("outbox payload must be a dictionary")
+
+            try:
+                outbox_payload_json = json.dumps(
+                    outbox_payload,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+            except (TypeError, ValueError) as exc:
+                raise LedgerError("outbox payload must be JSON serializable") from exc
+
+            request_data["outbox"] = {
+                "destination": outbox_destination,
+                "payload": json.loads(outbox_payload_json),
+            }
+
+        request_json = json.dumps(
+            request_data, sort_keys=True, separators=(",", ":")
+        )
+        request_hash = hashlib.sha256(
+            request_json.encode("utf-8")
+        ).hexdigest()
+
+        replay = {}
+
+        def check_existing(transaction):
+            existing = transaction.get_idempotency_record(tx.tx_id)
+            if existing is None:
+                return
+
+            if existing["request_hash"] != request_hash:
+                raise DuplicateTransaction(
+                    "operation ID was reused with a different request"
+                )
+
+            try:
+                result_data = json.loads(existing["result_json"])
+                replay["result"] = Transfer(**result_data)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise LedgerError(
+                    "stored idempotency result is invalid"
+                ) from exc
+
+        def execute_transfer():
+            if "result" in replay:
+                return replay["result"]
+            return self._transfer_current_state(tx)
+
+        def persist_result(transaction, result):
+            if "result" in replay:
+                return
+
+            result_json = json.dumps(
+                {
+                    "tx_id": result.tx_id,
+                    "sender": result.sender,
+                    "recipient": result.recipient,
+                    "amount": result.amount,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            created_at = datetime.now(timezone.utc).isoformat()
+
+            transaction.insert_idempotency_record(
+                tx.tx_id,
+                request_hash,
+                result_json,
+                created_at,
+            )
+
+            if outbox_destination is not None:
+                transaction.insert_outbox_record(
+                    tx.tx_id,
+                    tx.tx_id,
+                    outbox_destination,
+                    outbox_payload_json,
+                    created_at,
+                )
+
+        return self._run_persisted(
+            execute_transfer,
+            _before_operation=check_existing,
+            _before_commit=persist_result,
+        )
 
     def _transfer_with_fee_current_state(
         self,
@@ -448,17 +428,89 @@ class SQLiteNativeLedger(NativeLedger):
         fee_quote,
         fee_recipient: str,
     ) -> Transfer:
-        return self._run_persisted(
-            self._transfer_with_fee_current_state,
-            tx,
-            fee_quote=fee_quote,
-            fee_recipient=fee_recipient,
+        from financial_core.blockchain.fee_policy import FeeQuote
+        from platform_core.native_ledger.contracts import (
+            TransferWithFeeRequest,
+            DuplicateOperationError,
+            InsufficientBalanceError,
+            NativeLedgerOperationError,
         )
 
+        if not isinstance(tx, Transfer):
+            raise LedgerError("expected a Transfer")
+        if not isinstance(fee_quote, FeeQuote):
+            raise LedgerError("expected a FeeQuote")
+        if not isinstance(tx.tx_id, str) or not tx.tx_id.strip():
+            raise LedgerError("transaction ID is required")
+        if not isinstance(tx.sender, str) or not tx.sender.strip():
+            raise LedgerError("sender is required")
+        if not isinstance(tx.recipient, str) or not tx.recipient.strip():
+            raise LedgerError("recipient is required")
+        if tx.sender == tx.recipient:
+            raise LedgerError("sender and recipient must differ")
+        if isinstance(tx.amount, bool) or not isinstance(tx.amount, int) or tx.amount <= 0:
+            raise LedgerError("transfer amount must be a positive integer")
+        if not isinstance(fee_quote.operation_type, str) or not fee_quote.operation_type.strip():
+            raise LedgerError("fee operation type is required")
+        if isinstance(fee_quote.resource_units, bool) or not isinstance(fee_quote.resource_units, int) or fee_quote.resource_units < 0:
+            raise LedgerError("fee resource units are invalid")
+        if isinstance(fee_quote.fee_drika, bool) or not isinstance(fee_quote.fee_drika, int) or fee_quote.fee_drika < 0:
+            raise LedgerError("fee Drika amount is invalid")
+        if not isinstance(fee_recipient, str) or not fee_recipient.strip():
+            raise LedgerError("fee recipient is required")
+        if fee_recipient in (tx.sender, tx.recipient):
+            raise LedgerError("fee recipient must differ from transfer parties")
+
+        request = TransferWithFeeRequest(
+            operation_id=tx.tx_id,
+            sender=tx.sender,
+            recipient=tx.recipient,
+            amount_base_units=tx.amount,
+            fee_recipient=fee_recipient,
+            fee_drika=fee_quote.fee_drika,
+            fee_base_units=fee_quote.fee_base_units,
+            operation_type=fee_quote.operation_type,
+            resource_units=fee_quote.resource_units,
+        )
+
+        try:
+            result = self._adapter.transfer_with_fee(request)
+        except DuplicateOperationError as exc:
+            raise DuplicateTransaction(str(exc)) from exc
+        except InsufficientBalanceError as exc:
+            raise InsufficientBalance(str(exc)) from exc
+        except NativeLedgerOperationError as exc:
+            raise LedgerError(str(exc)) from exc
+        except ValueError as exc:
+            raise LedgerError(str(exc)) from exc
+
+        self._balances[tx.sender] = result.sender_balance_after
+        self._balances[tx.recipient] = result.recipient_balance_after
+        self._balances[fee_recipient] = result.fee_recipient_balance_after
+        self._transactions[tx.tx_id] = tx
+        self._fee_payments[tx.tx_id] = FeePayment(
+            tx_id=tx.tx_id,
+            payer=tx.sender,
+            transfer_recipient=tx.recipient,
+            fee_recipient=fee_recipient,
+            operation_type=fee_quote.operation_type,
+            resource_units=fee_quote.resource_units,
+            fee_drika=fee_quote.fee_drika,
+            fee_base_units=fee_quote.fee_base_units,
+        )
+        return tx
+
     def close(self):
-        if getattr(self, "_db", None) is not None:
-            self._db.close()
-            self._db = None
+        connection = getattr(self, "_db", None)
+        self._db = None
+
+        if connection is not None:
+            connection.close()
+
+        adapter = getattr(self, "_adapter", None)
+        if adapter is not None:
+            adapter.close()
+            self._adapter = None
 
     def __enter__(self):
         if self._db is None:

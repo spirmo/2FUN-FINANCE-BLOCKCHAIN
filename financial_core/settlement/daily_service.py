@@ -1,17 +1,33 @@
+
 """Finance-owned daily POINT settlement orchestration."""
 
 import json
 import sqlite3
 import uuid
 
-from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_FLOOR, localcontext
+from datetime import datetime, timedelta, timezone
+from decimal import (
+    Decimal,
+    InvalidOperation,
+    ROUND_FLOOR,
+    localcontext,
+)
+
+from platform_core.universal_value.twofunc.daily_points import (
+    validated_daily_points,
+)
 
 
 DEFAULT_DESTINATION = "Drika"
+
 ALLOWED_DESTINATIONS = {
-    "Drika", "SHIR", "ΣSHIR", "2FUNC", "Drik",
+    "Drika",
+    "SHIR",
+    "ΣSHIR",
+    "2FUNC",
+    "Drik",
 }
+
 POINTS_PER_DRIKA = Decimal("4")
 
 
@@ -36,90 +52,21 @@ class DailySettlementService:
             raise ValueError("Invalid POINT amount") from exc
 
         if not result.is_finite() or result < 0:
-            raise ValueError("POINT amount must be finite and non-negative")
+            raise ValueError(
+                "POINT amount must be finite and non-negative"
+            )
 
         return result
 
     def _daily_points(self, user_id, operational_date, connection):
-        start = datetime.combine(
-            operational_date, time.min, tzinfo=timezone.utc
-        )
-        end = start + timedelta(days=1)
-
-        entries = self.ledger.user_entries(
-            user_id, connection=connection
+        return validated_daily_points(
+            user_id=user_id,
+            operational_date=operational_date,
+            db_path=self.ledger.db_path,
         )
 
-        amounts = []
-        seen = set()
-
-        for entry in entries:
-            if entry.currency != "POINT":
-                continue
-
-            if entry.transaction_type != "EARN":
-                continue
-
-            try:
-                timestamp = datetime.fromisoformat(
-                    str(entry.timestamp).replace("Z", "+00:00")
-                )
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "Invalid ledger timestamp"
-                ) from exc
-
-            if timestamp.tzinfo is None:
-                raise ValueError(
-                    "Ledger timestamp must include a timezone"
-                )
-
-            timestamp = timestamp.astimezone(timezone.utc)
-
-            if not start <= timestamp < end:
-                continue
-
-            metadata = entry.metadata or {}
-
-            if metadata.get("value_flow") != "POINT_TO_2FUNC":
-                continue
-
-            if metadata.get("activity_validated") is not True:
-                continue
-
-            if metadata.get("fraud_invalidated") is True:
-                continue
-
-            transaction_id = entry.transaction_id
-            if transaction_id in seen:
-                continue
-
-            seen.add(transaction_id)
-            amounts.append(self._decimal(entry.amount))
-
-        if not amounts:
-            return Decimal("0")
-
-        min_exponent = min(
-            amount.as_tuple().exponent for amount in amounts
-        )
-        max_adjusted = max(
-            amount.adjusted() for amount in amounts if amount
-        ) if any(amount for amount in amounts) else 0
-
-        precision = max(
-            28,
-            max_adjusted - min_exponent
-            + len(str(len(amounts))) + 3,
-        )
-
-        with localcontext() as context:
-            context.prec = precision
-            return sum(amounts, Decimal("0"))
-
-    @staticmethod
     def _process_remainder(
-        connection, user_id, operational_date, daily_points
+        self, connection, user_id, operational_date, daily_points
     ):
         existing = connection.execute(
             """
@@ -157,16 +104,21 @@ class DailySettlementService:
 
         carry = (
             Decimal(previous["remainder_points"])
-            if previous else Decimal("0")
+            if previous
+            else Decimal("0")
         )
 
         min_exponent = min(
             daily_points.as_tuple().exponent,
             carry.as_tuple().exponent,
         )
+
         nonzero_values = [
-            value for value in (daily_points, carry) if value
+            value
+            for value in (daily_points, carry)
+            if value
         ]
+
         max_adjusted = max(
             (value.adjusted() for value in nonzero_values),
             default=0,
@@ -179,10 +131,13 @@ class DailySettlementService:
 
         with localcontext() as context:
             context.prec = precision
+
             combined = daily_points + carry
+
             drika = (
                 combined / POINTS_PER_DRIKA
             ).to_integral_value(rounding=ROUND_FLOOR)
+
             remainder = combined - (
                 drika * POINTS_PER_DRIKA
             )
@@ -192,8 +147,12 @@ class DailySettlementService:
         connection.execute(
             """
             INSERT INTO daily_point_settlements (
-                user_id, operational_date, daily_points,
-                carry_in_points, drika_amount, remainder_points,
+                user_id,
+                operational_date,
+                daily_points,
+                carry_in_points,
+                drika_amount,
+                remainder_points,
                 created_at_utc
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
@@ -211,7 +170,9 @@ class DailySettlementService:
         connection.execute(
             """
             INSERT INTO daily_point_remainders (
-                user_id, operational_date, remainder_points,
+                user_id,
+                operational_date,
+                remainder_points,
                 updated_at_utc
             ) VALUES (?, ?, ?, ?)
             ON CONFLICT(user_id, operational_date)
@@ -239,19 +200,24 @@ class DailySettlementService:
             raise ValueError("user_id is required")
 
         now = now or self._utc_now()
+
         if now.tzinfo is None:
             raise ValueError("now must be timezone-aware")
 
         now = now.astimezone(timezone.utc)
+
         operational_date = now.date() - timedelta(days=1)
         day_text = operational_date.isoformat()
 
-        operation_id = str(uuid.uuid5(
-            uuid.NAMESPACE_URL,
-            f"2FUN:daily-settlement:{user_id}:{day_text}",
-        ))
+        operation_id = str(
+            uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                f"2FUN:daily-settlement:{user_id}:{day_text}",
+            )
+        )
 
         connection = self.connection_factory()
+
         try:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA busy_timeout = 30000")
@@ -259,7 +225,8 @@ class DailySettlementService:
 
             existing = connection.execute(
                 """
-                SELECT * FROM daily_settlement_intents
+                SELECT *
+                FROM daily_settlement_intents
                 WHERE user_id = ? AND operational_date = ?
                 """,
                 (user_id, day_text),
@@ -267,17 +234,23 @@ class DailySettlementService:
 
             if existing:
                 connection.commit()
+
                 return {
                     "status": "existing",
                     "settlement": dict(existing),
                 }
 
             daily_points = self._daily_points(
-                user_id, operational_date, connection
+                user_id,
+                operational_date,
+                connection,
             )
 
             result = self._process_remainder(
-                connection, user_id, operational_date, daily_points
+                connection,
+                user_id,
+                operational_date,
+                daily_points,
             )
 
             choice = connection.execute(
@@ -290,15 +263,20 @@ class DailySettlementService:
             ).fetchone()
 
             destination = (
-                choice["destination"] if choice else DEFAULT_DESTINATION
+                choice["destination"]
+                if choice
+                else DEFAULT_DESTINATION
             )
 
             if destination not in ALLOWED_DESTINATIONS:
                 raise ValueError("Invalid settlement destination")
 
             trigger_reason = (
-                "USER_SELECTED" if choice else "AUTO_DRIKA"
+                "USER_SELECTED"
+                if choice
+                else "AUTO_DRIKA"
             )
+
             settlement_id = str(uuid.uuid4())
 
             metadata = {
@@ -312,9 +290,15 @@ class DailySettlementService:
             connection.execute(
                 """
                 INSERT INTO daily_settlement_intents (
-                    settlement_id, user_id, operational_date,
-                    destination, status, trigger_reason,
-                    operation_id, created_at_utc, metadata_json
+                    settlement_id,
+                    user_id,
+                    operational_date,
+                    destination,
+                    status,
+                    trigger_reason,
+                    operation_id,
+                    created_at_utc,
+                    metadata_json
                 ) VALUES (?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)
                 """,
                 (
@@ -335,7 +319,8 @@ class DailySettlementService:
 
             row = connection.execute(
                 """
-                SELECT * FROM daily_settlement_intents
+                SELECT *
+                FROM daily_settlement_intents
                 WHERE settlement_id = ?
                 """,
                 (settlement_id,),
@@ -353,7 +338,8 @@ class DailySettlementService:
 
             row = connection.execute(
                 """
-                SELECT * FROM daily_settlement_intents
+                SELECT *
+                FROM daily_settlement_intents
                 WHERE user_id = ? AND operational_date = ?
                 """,
                 (user_id, day_text),

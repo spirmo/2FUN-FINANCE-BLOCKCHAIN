@@ -3,6 +3,10 @@
 import sqlite3
 import tempfile
 import unittest
+
+from sqlalchemy import create_engine
+from financial_core.twofunc.migrations.create_native_ledger_tables import run_migration as run_native_ledger_migration
+from financial_core.twofunc.migrations.create_twofunc_release_state import run_migration as run_release_state_migration
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -60,41 +64,16 @@ class TwoFuncIssuanceCoordinatorTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         root = Path(self.temp_dir.name)
         self.release_db = root / "release.db"
-        self.ledger_db = root / "ledger.db"
+        self.ledger_db = self.release_db
         self.schedule = make_schedule()
 
-        with closing(sqlite3.connect(self.release_db)) as connection:
-            with connection:
-                connection.execute(
-                    """
-                    CREATE TABLE release_stage_state (
-                        stage_number INTEGER PRIMARY KEY
-                            CHECK (stage_number BETWEEN 1 AND 10),
-                        started_on TEXT,
-                        issued_amount TEXT NOT NULL DEFAULT '0'
-                    )
-                    """
-                )
-                connection.execute(
-                    """
-                    CREATE TABLE release_issuance_records (
-                        tx_id TEXT PRIMARY KEY,
-                        stage_number INTEGER NOT NULL,
-                        amount TEXT NOT NULL,
-                        recorded_at TEXT NOT NULL,
-                        FOREIGN KEY (stage_number)
-                            REFERENCES release_stage_state(stage_number)
-                    )
-                    """
-                )
-                connection.executemany(
-                    """
-                    INSERT INTO release_stage_state
-                        (stage_number, started_on, issued_amount)
-                    VALUES (?, NULL, '0')
-                    """,
-                    [(number,) for number in range(1, 11)],
-                )
+        engine = create_engine(f"sqlite:///{self.release_db}")
+        try:
+            with engine.begin() as connection:
+                run_release_state_migration(connection)
+                run_native_ledger_migration(connection)
+        finally:
+            engine.dispose()
 
         self.state = TwoFuncReleaseState(self.release_db)
         self.state.activate_first_stage(date(2026, 1, 1))
@@ -189,13 +168,15 @@ class TwoFuncIssuanceCoordinatorTests(unittest.TestCase):
         self.assertEqual(self.ledger.balance_of("account-B"), 0)
 
     def test_release_record_without_ledger_issuance_is_rejected(self):
-        self.state.record_issuance(
-            self.schedule,
-            tx_id="state-only",
-            stage_number=1,
-            amount=self.amount,
-            recorded_on=date(2026, 1, 2),
-        )
+        with self.ledger._adapter.transaction() as transaction:
+            self.state.record_issuance(
+                self.schedule,
+                tx_id="state-only",
+                stage_number=1,
+                amount=self.amount,
+                recorded_on=date(2026, 1, 2),
+                transaction=transaction,
+            )
 
         with self.assertRaises(IssuanceCoordinatorError):
             self.coordinator.issue(
@@ -250,6 +231,78 @@ class TwoFuncIssuanceCoordinatorTests(unittest.TestCase):
 
         self.assertEqual(self.ledger.issued_supply, 10000)
         self.assertIsNone(self.state.issuance_record("used-tx"))
+
+
+    def test_release_record_failure_rolls_back_ledger_issuance(self):
+        with sqlite3.connect(str(self.ledger_db)) as connection:
+            connection.execute(
+                """
+                CREATE TRIGGER fail_release_insert
+                BEFORE INSERT ON release_issuance_records
+                BEGIN
+                    SELECT RAISE(ABORT, 'forced release failure');
+                END
+                """
+            )
+
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.coordinator.issue(
+                tx_id="issue-atomic-failure",
+                recipient="account-A",
+                stage_number=1,
+                amount=self.amount,
+                recorded_on=date(2026, 1, 2),
+            )
+
+        self.assertEqual(self.ledger.balance_of("account-A"), 0)
+        self.assertEqual(self.ledger.issued_supply, 0)
+        self.assertIsNone(
+            self.state.issuance_record("issue-atomic-failure")
+        )
+        self.assertEqual(self.state.issuance_total(), 0)
+
+        self.ledger.close()
+        reopened = SQLiteNativeLedger(str(self.release_db))
+        try:
+            self.assertEqual(reopened.balance_of("account-A"), 0)
+            self.assertEqual(reopened.issued_supply, 0)
+        finally:
+            reopened.close()
+
+
+    def test_retry_from_stale_ledger_instance_is_idempotent(self):
+        stale_ledger = SQLiteNativeLedger(str(self.ledger_db))
+        self.addCleanup(stale_ledger.close)
+
+        stale_coordinator = TwoFuncIssuanceCoordinator(
+            stale_ledger,
+            self.state,
+            self.schedule,
+        )
+
+        tx_id = "stale-instance-retry"
+        self.assertIsNone(stale_ledger.issuance_for(tx_id))
+
+        first = self.coordinator.issue(
+            tx_id=tx_id,
+            recipient="account-A",
+            stage_number=1,
+            amount=self.amount,
+            recorded_on=date(2026, 1, 2),
+        )
+
+        second = stale_coordinator.issue(
+            tx_id=tx_id,
+            recipient="account-A",
+            stage_number=1,
+            amount=self.amount,
+            recorded_on=date(2026, 1, 2),
+        )
+
+        self.assertEqual(second, first)
+        self.assertEqual(stale_ledger.balance_of("account-A"), self.amount)
+        self.assertEqual(stale_ledger.issued_supply, self.amount)
+        self.assertEqual(self.state.issuance_total(), self.amount)
 
 
 if __name__ == "__main__":

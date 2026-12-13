@@ -2,6 +2,9 @@ import os
 import tempfile
 import unittest
 
+from sqlalchemy import create_engine
+from financial_core.twofunc.migrations.create_native_ledger_tables import run_migration as run_native_ledger_migration
+
 from financial_core.blockchain.fee_policy import FeePolicy
 from financial_core.blockchain.native_ledger import (
     DuplicateTransaction,
@@ -20,6 +23,12 @@ class PersistentNativeLedgerTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = os.path.join(self.temp_dir.name, "twofunc.sqlite3")
+        engine = create_engine(f"sqlite:///{self.db_path}")
+        try:
+            with engine.begin() as connection:
+                run_native_ledger_migration(connection)
+        finally:
+            engine.dispose()
 
     def tearDown(self):
         self.temp_dir.cleanup()

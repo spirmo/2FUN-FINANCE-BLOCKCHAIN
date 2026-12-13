@@ -228,6 +228,41 @@ class DailySettlementServiceTests(unittest.TestCase):
         )
         self.assertEqual(remainder[0], "0.5")
 
+    def test_settlement_does_not_modify_point_ledger_entries(self):
+        self._insert_entry(
+            "settlement-preserve-point-001",
+            "5.5",
+            "2026-11-06T12:00:00+00:00",
+        )
+
+        def ledger_snapshot():
+            with closing(sqlite3.connect(self.db_path)) as connection:
+                return connection.execute(
+                    """
+                    SELECT transaction_id, event_id, user_id, amount,
+                           currency, transaction_type, timestamp,
+                           metadata_json
+                    FROM uvi_ledger_entries
+                    WHERE user_id = ?
+                    ORDER BY transaction_id
+                    """,
+                    (self.user_id,),
+                ).fetchall()
+
+        before = ledger_snapshot()
+
+        result = self.service.create_previous_day_intent(
+            self.user_id, self.now
+        )
+
+        after = ledger_snapshot()
+
+        self.assertEqual(result["status"], "created")
+        self.assertEqual(after, before)
+
+        metadata = json.loads(result["settlement"]["metadata_json"])
+        self.assertEqual(metadata["daily_points"], "5.5")
+
     def test_large_point_amounts_preserve_decimal_precision(self):
         self._insert_entry(
             "large-entry",
