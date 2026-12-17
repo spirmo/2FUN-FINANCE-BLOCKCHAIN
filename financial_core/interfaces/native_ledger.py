@@ -1,7 +1,7 @@
 """Native ledger contract shared across Financial Core subsystems."""
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Optional, Protocol
 
 
 class LedgerError(ValueError):
@@ -19,6 +19,8 @@ class Issuance:
     tx_id: str
     recipient: str
     amount: int
+    requested_value: Optional[str] = None
+    requested_unit_code: Optional[str] = None
 
 
 class NativeLedgerPort(Protocol):

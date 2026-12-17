@@ -3,6 +3,7 @@
 
 import os
 import tempfile
+from decimal import Decimal
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ from financial_core.blockchain.persistent_native_ledger import (
     SQLiteNativeLedger,
 )
 from financial_core.twofunc.supply import (
-    drika_to_base_units,
+    drika_to_native_units,
 )
 
 
@@ -44,7 +45,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.ledger = SQLiteNativeLedger(
             self.db_path,
             initial_balances={
-                "alice": drika_to_base_units(100),
+                "alice": drika_to_native_units(100),
             },
         )
 
@@ -57,8 +58,219 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.ledger.close()
         self.ledger = SQLiteNativeLedger(self.db_path)
 
+    def test_wrong_rule_version_has_no_persistent_financial_side_effects(self):
+        from platform_core.native_ledger.value_unit_registry import (
+            ValueUnitDefinition,
+            ValueUnitRegistry,
+        )
+
+        registry = ValueUnitRegistry((
+            ValueUnitDefinition("DRIKA", "Drika", "DRIKA", 1),
+            ValueUnitDefinition(
+                "TEST_UNIT", "Test Unit", "DRIKA", 2,
+                rule_version=2,
+            ),
+        ))
+
+        self.ledger.close()
+        with patch(
+            "platform_core.native_ledger.adapters.finance.default_value_unit_registry",
+            return_value=registry,
+        ):
+            self.ledger = SQLiteNativeLedger(self.db_path)
+
+        alice_before = self.ledger.balance_of("alice")
+        bob_before = self.ledger.balance_of("bob")
+        supply_before = self.ledger.issued_supply
+
+        from datetime import datetime, timezone
+        transaction_time = datetime(2026, 12, 14, tzinfo=timezone.utc)
+
+        with self.assertRaises(ValueError):
+            self.ledger.issue_to_unit(
+                "wrong-version-issue",
+                "bob",
+                2,
+                "TEST_UNIT",
+                transaction_time=transaction_time,
+                expected_version=1,
+            )
+
+        with self.assertRaises(ValueError):
+            self.ledger.transfer_in_unit(
+                "wrong-version-transfer",
+                "alice",
+                "bob",
+                2,
+                "TEST_UNIT",
+                transaction_time=transaction_time,
+                expected_version=1,
+            )
+
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before)
+        self.assertEqual(self.ledger.issued_supply, supply_before)
+        self.assertIsNone(self.ledger.issuance_for("wrong-version-issue"))
+        self.assertFalse(self.ledger.transaction_exists("wrong-version-issue"))
+        self.assertFalse(self.ledger.transaction_exists("wrong-version-transfer"))
+
+        self.reopen()
+
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before)
+        self.assertEqual(self.ledger.issued_supply, supply_before)
+        self.assertFalse(self.ledger.transaction_exists("wrong-version-issue"))
+        self.assertFalse(self.ledger.transaction_exists("wrong-version-transfer"))
+
+    def test_decimal_unit_issuance_survives_restart(self):
+        from datetime import datetime, timezone
+
+        amount = Decimal("0.000000000000005")
+        record = self.ledger.issue_to_unit(
+            "decimal-unit-issue-001",
+            "bob",
+            amount,
+            "DRIKA",
+            transaction_time=datetime(2026, 12, 14, tzinfo=timezone.utc),
+            expected_version=1,
+        )
+
+        self.assertEqual(record.amount, 5000)
+        self.assertEqual(record.requested_value, str(amount))
+        self.assertEqual(record.requested_unit_code, "DRIKA")
+
+        self.reopen()
+
+        restored = self.ledger.issuance_for("decimal-unit-issue-001")
+        self.assertEqual(restored.amount, 5000)
+        self.assertEqual(restored.requested_value, str(amount))
+        self.assertEqual(restored.requested_unit_code, "DRIKA")
+
+    def test_decimal_unit_transfer_survives_restart(self):
+        from datetime import datetime, timezone
+
+        amount = Decimal("0.000000000000005")
+        alice_before = self.ledger.balance_of("alice")
+        bob_before = self.ledger.balance_of("bob")
+
+        record = self.ledger.transfer_in_unit(
+            "decimal-unit-transfer-001",
+            "alice",
+            "bob",
+            amount,
+            "DRIKA",
+            transaction_time=datetime(2026, 12, 14, tzinfo=timezone.utc),
+            expected_version=1,
+        )
+
+        self.assertEqual(record.amount, 5000)
+        self.assertEqual(record.requested_value, str(amount))
+        self.assertEqual(record.requested_unit_code, "DRIKA")
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before - 5000)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before + 5000)
+
+        self.reopen()
+
+        restored = self.ledger._transactions["decimal-unit-transfer-001"]
+        self.assertEqual(restored.amount, 5000)
+        self.assertEqual(restored.requested_value, str(amount))
+        self.assertEqual(restored.requested_unit_code, "DRIKA")
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before - 5000)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before + 5000)
+
+    def test_unit_issuance_metadata_survives_restart(self):
+        from datetime import datetime, timezone
+
+        record = self.ledger.issue_to_unit(
+            "unit-issue-001",
+            "bob",
+            2,
+            "2FUNC",
+            transaction_time=datetime(2026, 12, 14, tzinfo=timezone.utc),
+            expected_version=1,
+        )
+
+        expected_amount = drika_to_native_units(10000)
+        self.assertEqual(record.amount, expected_amount)
+        self.assertEqual(record.requested_value, "2")
+        self.assertEqual(record.requested_unit_code, "2FUNC")
+
+        self.reopen()
+
+        restored = self.ledger.issuance_for("unit-issue-001")
+        self.assertEqual(restored.amount, expected_amount)
+        self.assertEqual(restored.requested_value, "2")
+        self.assertEqual(restored.requested_unit_code, "2FUNC")
+
+    def test_unit_transfer_metadata_survives_restart(self):
+        from datetime import datetime, timezone
+
+        record = self.ledger.transfer_in_unit(
+            "unit-transfer-001",
+            "alice",
+            "bob",
+            3,
+            "DRIKA",
+            transaction_time=datetime(2026, 12, 14, tzinfo=timezone.utc),
+            expected_version=1,
+        )
+
+        expected_amount = drika_to_native_units(3)
+        self.assertEqual(record.amount, expected_amount)
+        self.assertEqual(record.requested_value, "3")
+        self.assertEqual(record.requested_unit_code, "DRIKA")
+
+        self.reopen()
+
+        restored = self.ledger._transactions["unit-transfer-001"]
+        self.assertEqual(restored.amount, expected_amount)
+        self.assertEqual(restored.requested_value, "3")
+        self.assertEqual(restored.requested_unit_code, "DRIKA")
+
+    def test_invalid_unit_conversion_has_no_financial_side_effects(self):
+        from datetime import datetime, timezone
+
+        alice_before = self.ledger.balance_of("alice")
+        supply_before = self.ledger.issued_supply
+        bob_before = self.ledger.balance_of("bob")
+        transaction_time = datetime(2026, 12, 14, tzinfo=timezone.utc)
+
+        with self.assertRaises(KeyError):
+            self.ledger.issue_to_unit(
+                "invalid-unit-issue",
+                "bob",
+                1,
+                "UNKNOWN",
+                transaction_time=transaction_time,
+            )
+
+        with self.assertRaises(KeyError):
+            self.ledger.transfer_in_unit(
+                "invalid-unit-transfer",
+                "alice",
+                "bob",
+                1,
+                "UNKNOWN",
+                transaction_time=transaction_time,
+            )
+
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before)
+        self.assertEqual(self.ledger.issued_supply, supply_before)
+        self.assertIsNone(self.ledger.issuance_for("invalid-unit-issue"))
+        self.assertFalse(self.ledger.transaction_exists("invalid-unit-issue"))
+        self.assertFalse(self.ledger.transaction_exists("invalid-unit-transfer"))
+
+        self.reopen()
+
+        self.assertEqual(self.ledger.balance_of("alice"), alice_before)
+        self.assertEqual(self.ledger.balance_of("bob"), bob_before)
+        self.assertEqual(self.ledger.issued_supply, supply_before)
+        self.assertFalse(self.ledger.transaction_exists("invalid-unit-issue"))
+        self.assertFalse(self.ledger.transaction_exists("invalid-unit-transfer"))
+
     def test_initial_balances_survive_restart(self):
-        expected = drika_to_base_units(100)
+        expected = drika_to_native_units(100)
 
         self.reopen()
 
@@ -67,7 +279,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.assertEqual(self.ledger.total_balances, expected)
 
     def test_issuance_survives_restart(self):
-        amount = drika_to_base_units(5)
+        amount = drika_to_native_units(5)
 
         record = self.ledger.issue_to(
             "issue-001",
@@ -81,11 +293,11 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.assertEqual(self.ledger.issuance_for("issue-001"), record)
         self.assertEqual(
             self.ledger.issued_supply,
-            drika_to_base_units(105),
+            drika_to_native_units(105),
         )
 
     def test_duplicate_issuance_is_rejected_after_restart(self):
-        amount = drika_to_base_units(5)
+        amount = drika_to_native_units(5)
         self.ledger.issue_to("issue-002", "bob", amount)
 
         self.reopen()
@@ -101,7 +313,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "transfer-001",
             "alice",
             "bob",
-            drika_to_base_units(20),
+            drika_to_native_units(20),
         )
 
         self.ledger.transfer(tx)
@@ -110,11 +322,11 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(80),
+            drika_to_native_units(80),
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            drika_to_base_units(20),
+            drika_to_native_units(20),
         )
         self.assertTrue(self.ledger.transaction_exists("transfer-001"))
 
@@ -123,7 +335,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "transfer-002",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
         first_result = self.ledger.transfer(tx)
@@ -135,11 +347,11 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(90),
+            drika_to_native_units(90),
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
     def test_fee_payment_survives_restart(self):
@@ -156,7 +368,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "fee-transfer-001",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
         self.ledger.transfer_with_fee(
@@ -169,13 +381,13 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(100)
-            - drika_to_base_units(10)
+            drika_to_native_units(100)
+            - drika_to_native_units(10)
             - quote.fee_base_units,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         self.assertEqual(
             self.ledger.balance_of("network"),
@@ -190,7 +402,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.assertEqual(payment.fee_base_units, quote.fee_base_units)
 
     def test_issuance_and_transfer_cannot_reuse_transaction_id(self):
-        amount = drika_to_base_units(5)
+        amount = drika_to_native_units(5)
         self.ledger.issue_to("shared-id", "bob", amount)
 
         with self.assertRaises(DuplicateTransaction):
@@ -199,7 +411,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
                     "shared-id",
                     "alice",
                     "carol",
-                    drika_to_base_units(1),
+                    drika_to_native_units(1),
                 )
             )
 
@@ -214,7 +426,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
                     "invalid-transfer",
                     "alice",
                     "bob",
-                    drika_to_base_units(200),
+                    drika_to_native_units(200),
                 )
             )
 
@@ -234,13 +446,13 @@ class PersistentNativeLedgerTests(unittest.TestCase):
                 "instance-one-transfer",
                 "alice",
                 "bob",
-                drika_to_base_units(10),
+                drika_to_native_units(10),
             )
             second_tx = Transfer(
                 "instance-two-transfer",
                 "alice",
                 "carol",
-                drika_to_base_units(5),
+                drika_to_native_units(5),
             )
 
             self.ledger.transfer(first_tx)
@@ -252,15 +464,15 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(85),
+            drika_to_native_units(85),
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         self.assertEqual(
             self.ledger.balance_of("carol"),
-            drika_to_base_units(5),
+            drika_to_native_units(5),
         )
         self.assertTrue(
             self.ledger.transaction_exists("instance-one-transfer")
@@ -291,7 +503,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             tx_id,
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
         with patch(
@@ -341,7 +553,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             tx_id,
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
         with patch(
@@ -367,7 +579,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
     def test_database_enforces_global_operation_id_uniqueness(self):
         tx_id = "global-operation-id"
-        amount = drika_to_base_units(5)
+        amount = drika_to_native_units(5)
 
         self.ledger.issue_to(tx_id, "bob", amount)
 
@@ -377,7 +589,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
                     tx_id,
                     "alice",
                     "bob",
-                    drika_to_base_units(1),
+                    drika_to_native_units(1),
                 )
             )
 
@@ -390,7 +602,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
                 "shared-transfer-id",
                 "alice",
                 "bob",
-                drika_to_base_units(1),
+                drika_to_native_units(1),
             )
         )
 
@@ -400,7 +612,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             self.ledger.issue_to(
                 "shared-transfer-id",
                 "carol",
-                drika_to_base_units(1),
+                drika_to_native_units(1),
             )
 
         self.assertEqual(self.ledger.balance_of("carol"), 0)
@@ -415,7 +627,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "outbox-transfer-001",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         payload = {"event": "transfer", "reference": "payment-001"}
 
@@ -451,7 +663,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "outbox-transfer-002",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         kwargs = {
             "outbox_destination": "external-service",
@@ -476,7 +688,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(90),
+            drika_to_native_units(90),
         )
 
     def test_outbox_request_changes_are_rejected(self):
@@ -484,7 +696,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "outbox-transfer-003",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
 
         self.ledger.transfer(
@@ -509,7 +721,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            drika_to_base_units(90),
+            drika_to_native_units(90),
         )
 
     def test_outbox_insert_failure_rolls_back_transfer_and_idempotency(self):
@@ -519,7 +731,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "outbox-transfer-004",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         alice_before = self.ledger.balance_of("alice")
         bob_before = self.ledger.balance_of("bob")
@@ -573,7 +785,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             "outbox-integration-001",
             "alice",
             "bob",
-            drika_to_base_units(10),
+            drika_to_native_units(10),
         )
         payload = {"event": "transfer", "reference": "integration-001"}
 
@@ -628,8 +840,175 @@ class PersistentNativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(record["status"], "COMPLETED")
         self.assertEqual(record["attempts"], 1)
-        self.assertEqual(self.ledger.balance_of("alice"), drika_to_base_units(90))
+        self.assertEqual(self.ledger.balance_of("alice"), drika_to_native_units(90))
 
+
+
+    def test_native_amount_scale_marker_is_stable_on_empty_ledger(self):
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                run_native_ledger_migration(connection)
+
+            with engine.begin() as connection:
+                run_native_ledger_migration(connection)
+
+            with engine.connect() as connection:
+                marker = connection.exec_driver_sql(
+                    "SELECT value FROM ledger_meta WHERE key = 'native_amount_scale'"
+                ).scalar_one()
+
+            self.assertEqual(marker, "2")
+        finally:
+            engine.dispose()
+
+    def test_populated_unmarked_ledger_fails_closed_and_rolls_back(self):
+        engine = create_engine("sqlite://")
+        try:
+            with engine.begin() as connection:
+                run_native_ledger_migration(connection)
+
+            with engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "DELETE FROM ledger_meta WHERE key = 'native_amount_scale'"
+                )
+                connection.exec_driver_sql(
+                    "INSERT INTO ledger_balances(account, amount) VALUES (?, ?)",
+                    ("scale-test-account", "7"),
+                )
+
+            with self.assertRaisesRegex(RuntimeError, "scale is unknown"):
+                with engine.begin() as connection:
+                    run_native_ledger_migration(connection)
+
+            with engine.connect() as connection:
+                amount = connection.exec_driver_sql(
+                    "SELECT amount FROM ledger_balances WHERE account = ?",
+                    ("scale-test-account",),
+                ).scalar_one()
+                marker_count = connection.exec_driver_sql(
+                    "SELECT COUNT(*) FROM ledger_meta WHERE key = 'native_amount_scale'"
+                ).scalar_one()
+
+            self.assertEqual(amount, "7")
+            self.assertEqual(marker_count, 0)
+        finally:
+            engine.dispose()
+
+
+    def test_ad013_new_transfer_and_issuance_record_execution_time(self):
+        import sqlite3
+        from datetime import datetime
+
+        self.ledger.transfer(Transfer(
+            "ad013-transfer-time", "alice", "bob",
+            drika_to_native_units(2),
+        ))
+        self.ledger.issue_to(
+            "ad013-issuance-time", "carol",
+            drika_to_native_units(3),
+        )
+
+        with sqlite3.connect(self.db_path) as connection:
+            transfer = connection.execute(
+                """SELECT pricing_decision_at, price_valid_from,
+                          price_valid_until, executed_at
+                   FROM ledger_transfers WHERE tx_id = ?""",
+                ("ad013-transfer-time",),
+            ).fetchone()
+            issuance = connection.execute(
+                """SELECT pricing_decision_at, price_valid_from,
+                          price_valid_until, executed_at
+                   FROM ledger_issuances WHERE tx_id = ?""",
+                ("ad013-issuance-time",),
+            ).fetchone()
+
+        for record in (transfer, issuance):
+            self.assertIsNotNone(record)
+            self.assertEqual(record[:3], (None, None, None))
+            self.assertTrue(record[3])
+            parsed = datetime.fromisoformat(record[3].replace("Z", "+00:00"))
+            self.assertIsNotNone(parsed.tzinfo)
+            self.assertIsNotNone(parsed.utcoffset())
+
+    def test_ad013_execution_time_survives_restart(self):
+        import sqlite3
+
+        self.ledger.transfer(Transfer(
+            "ad013-restart-time", "alice", "bob",
+            drika_to_native_units(2),
+        ))
+        with sqlite3.connect(self.db_path) as connection:
+            before = connection.execute(
+                "SELECT executed_at FROM ledger_transfers WHERE tx_id = ?",
+                ("ad013-restart-time",),
+            ).fetchone()
+
+        self.assertTrue(before and before[0])
+        self.reopen()
+
+        with sqlite3.connect(self.db_path) as connection:
+            after = connection.execute(
+                "SELECT executed_at FROM ledger_transfers WHERE tx_id = ?",
+                ("ad013-restart-time",),
+            ).fetchone()
+
+        self.assertEqual(after, before)
+
+    def test_ad013_replay_preserves_original_execution_time(self):
+        import sqlite3
+
+        tx = Transfer(
+            "ad013-replay-time", "alice", "bob",
+            drika_to_native_units(2),
+        )
+        first_result = self.ledger.transfer(tx)
+
+        with sqlite3.connect(self.db_path) as connection:
+            before = connection.execute(
+                "SELECT executed_at FROM ledger_transfers WHERE tx_id = ?",
+                (tx.tx_id,),
+            ).fetchone()
+
+        self.assertTrue(before and before[0])
+        self.reopen()
+        replay_result = self.ledger.transfer(tx)
+
+        with sqlite3.connect(self.db_path) as connection:
+            after = connection.execute(
+                "SELECT executed_at FROM ledger_transfers WHERE tx_id = ?",
+                (tx.tx_id,),
+            ).fetchone()
+
+        self.assertEqual(replay_result, first_result)
+        self.assertEqual(after, before)
+
+    def test_ad013_rollback_leaves_no_temporal_evidence(self):
+        import sqlite3
+
+        tx = Transfer(
+            "ad013-rollback-time", "alice", "bob",
+            drika_to_native_units(2),
+        )
+        with patch(
+            "platform_core.native_ledger.transaction.LedgerTransaction.insert_outbox_record",
+            side_effect=sqlite3.IntegrityError("forced AD013 rollback"),
+        ):
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.ledger.transfer(
+                    tx,
+                    outbox_destination="ad013-test-destination",
+                    outbox_payload={"event": "test"},
+                )
+
+        self.assertFalse(self.ledger.transaction_exists(tx.tx_id))
+        with sqlite3.connect(self.db_path) as connection:
+            record = connection.execute(
+                "SELECT executed_at FROM ledger_transfers WHERE tx_id = ?",
+                (tx.tx_id,),
+            ).fetchone()
+
+        self.assertIsNone(record)
 
 if __name__ == "__main__":
     unittest.main()

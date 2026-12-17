@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
-from financial_core.twofunc.supply import drika_to_base_units
+from financial_core.twofunc.supply import drika_to_native_units
 
 
 @dataclass(frozen=True)
@@ -112,5 +112,5 @@ class FeePolicy:
             operation_type=operation_type,
             resource_units=resource_units,
             fee_drika=fee_drika,
-            fee_base_units=drika_to_base_units(fee_drika),
+            fee_base_units=drika_to_native_units(fee_drika),
         )

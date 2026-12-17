@@ -1,5 +1,48 @@
 """Create and migrate persistent native 2FUNC ledger tables."""
 
+def _migrate_native_amount_scale(connection):
+    """Safely establish Native Ledger scale without guessing legacy data."""
+    marker_key = "native_amount_scale"
+    marker = connection.exec_driver_sql(
+        "SELECT value FROM ledger_meta WHERE key = ?",
+        (marker_key,),
+    ).fetchone()
+
+    if marker is not None:
+        if marker[0] != "2":
+            raise RuntimeError(
+                f"unsupported native amount scale marker: {marker[0]!r}"
+            )
+        return
+
+    tables = (
+        "ledger_balances",
+        "ledger_transfers",
+        "ledger_issuances",
+        "ledger_fee_payments",
+    )
+    total_rows = 0
+    for table in tables:
+        total_rows += connection.exec_driver_sql(
+            f'SELECT COUNT(*) FROM "{table}"'
+        ).scalar_one()
+
+    issued = connection.exec_driver_sql(
+        "SELECT COUNT(*) FROM ledger_meta WHERE key = 'issued_supply'"
+    ).scalar_one()
+
+    if total_rows or issued:
+        raise RuntimeError(
+            "native amount scale is unknown: populated ledger has no "
+            "native_amount_scale marker; refusing to alter financial data"
+        )
+
+    connection.exec_driver_sql(
+        "INSERT INTO ledger_meta(key, value) VALUES (?, ?)",
+        (marker_key, "2"),
+    )
+
+
 def run_migration(connection):
     """Prepare native ledger tables using the caller-owned transaction."""
 
@@ -65,6 +108,39 @@ def run_migration(connection):
     for statement in tables.values():
         connection.exec_driver_sql(statement)
 
+    # AD009: preserve original requested-unit metadata.
+    for table in ("ledger_transfers", "ledger_issuances"):
+        existing = {
+            row[1]
+            for row in connection.exec_driver_sql(
+                f"PRAGMA table_info({table})"
+            ).fetchall()
+        }
+        for column in ("requested_value", "requested_unit_code"):
+            if column not in existing:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                )
+
+    # AD013: preserve optional transaction temporal evidence.
+    for table in ("ledger_transfers", "ledger_issuances"):
+        existing = {
+            row[1]
+            for row in connection.exec_driver_sql(
+                f"PRAGMA table_info({table})"
+            ).fetchall()
+        }
+        for column in (
+            "pricing_decision_at",
+            "price_valid_from",
+            "price_valid_until",
+            "executed_at",
+        ):
+            if column not in existing:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} TEXT"
+                )
+
     migrations = {
         "ledger_balances": {
             "columns": ("account", "amount"),
@@ -80,7 +156,7 @@ def run_migration(connection):
             """,
         },
         "ledger_transfers": {
-            "columns": ("tx_id", "sender", "recipient", "amount"),
+            "columns": ("tx_id", "sender", "recipient", "amount", "requested_value", "requested_unit_code", "pricing_decision_at", "price_valid_from", "price_valid_until", "executed_at"),
             "numeric": ("amount",),
             "schema": """
                 CREATE TABLE {table} (
@@ -91,12 +167,18 @@ def run_migration(connection):
                         length(amount) > 0
                         AND amount NOT GLOB '*[^0-9]*'
                         AND ltrim(amount, '0') <> ''
-                    )
+                    ),
+                requested_value TEXT,
+                requested_unit_code TEXT,
+                pricing_decision_at TEXT,
+                price_valid_from TEXT,
+                price_valid_until TEXT,
+                executed_at TEXT
                 )
             """,
         },
         "ledger_issuances": {
-            "columns": ("tx_id", "recipient", "amount"),
+            "columns": ("tx_id", "recipient", "amount", "requested_value", "requested_unit_code", "pricing_decision_at", "price_valid_from", "price_valid_until", "executed_at"),
             "numeric": ("amount",),
             "schema": """
                 CREATE TABLE {table} (
@@ -106,7 +188,13 @@ def run_migration(connection):
                         length(amount) > 0
                         AND amount NOT GLOB '*[^0-9]*'
                         AND ltrim(amount, '0') <> ''
-                    )
+                    ),
+                requested_value TEXT,
+                requested_unit_code TEXT,
+                pricing_decision_at TEXT,
+                price_valid_from TEXT,
+                price_valid_until TEXT,
+                executed_at TEXT
                 )
             """,
         },
@@ -194,6 +282,8 @@ def run_migration(connection):
         connection.exec_driver_sql(
             f"ALTER TABLE {temporary} RENAME TO {table}"
         )
+
+    _migrate_native_amount_scale(connection)
 
     # LEDGER_OPERATIONS_GLOBAL_ID_MIGRATION
     connection.exec_driver_sql("""

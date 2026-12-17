@@ -153,6 +153,15 @@ class RewardExecutor:
                 "reward_unit": calculation.reward_unit,
                 "valuation_asset": calculation.valuation_asset,
                 "quote_asset": calculation.quote_asset,
+                "valuation_source": valuation.source,
+                "valuation_timestamp": valuation.timestamp,
+                "valuation_verified": valuation.verified,
+                "valuation_policy_id": (
+                    valuation.metadata.get("policy_id")
+                ),
+                "valuation_policy_version": (
+                    valuation.metadata.get("policy_version")
+                ),
             },
             value=str(calculation.adjusted_reward),
         )
@@ -171,16 +180,16 @@ class RewardExecutor:
                     **dict(request.metadata or {}),
                     "operation_type": "REWARD",
                     "valuation_asset": calculation.valuation_asset,
+                    "valuation_source": valuation.source,
+                    "valuation_timestamp": valuation.timestamp,
+                    "valuation_verified": valuation.verified,
+                    "valuation_policy_id": (
+                        valuation.metadata.get("policy_id")
+                    ),
+                    "valuation_policy_version": (
+                        valuation.metadata.get("policy_version")
+                    ),
                     "quote_asset": calculation.quote_asset,
-                    "reference_price": str(
-                        calculation.reference_price
-                    ),
-                    "current_price": str(
-                        calculation.current_price
-                    ),
-                    "adjustment_factor": str(
-                        calculation.adjustment_factor
-                    ),
                     "integrity_hash": integrity.hash_value,
                 },
             )

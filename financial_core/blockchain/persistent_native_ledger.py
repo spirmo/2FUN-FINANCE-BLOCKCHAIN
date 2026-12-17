@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from financial_core.blockchain.native_ledger import (
     DuplicateTransaction,
+    InsufficientBalance,
     FeePayment,
     Issuance,
     LedgerError,
@@ -28,12 +29,17 @@ class SQLiteNativeLedger(NativeLedger):
 
         from platform_core.native_ledger.engine import NativeLedgerEngine
         from platform_core.native_ledger.adapters.finance import FinanceLedgerAdapter
-        from financial_core.twofunc.supply import drika_to_base_units
+        from financial_core.twofunc.supply import (
+            decimal_drika_to_native_units,
+            drika_to_native_units,
+        )
 
         self._db_path = db_path
+        self._temporal_evidence = {}
         self._adapter = FinanceLedgerAdapter(
             NativeLedgerEngine.for_database_path(db_path),
-            drika_to_base_units=drika_to_base_units,
+            drika_to_base_units=drika_to_native_units,
+            decimal_drika_to_base_units=decimal_drika_to_native_units,
         )
 
         try:
@@ -56,7 +62,7 @@ class SQLiteNativeLedger(NativeLedger):
 
 
     def _load_state(self, transaction=None):
-        from financial_core.twofunc.supply import MAX_SUPPLY_BASE_UNITS
+        from financial_core.twofunc.supply import MAX_SUPPLY_NATIVE_UNITS
 
         state = (
             transaction.load_ledger_state()
@@ -74,7 +80,7 @@ class SQLiteNativeLedger(NativeLedger):
             raise LedgerError("persistent ledger has no issued-supply record")
 
         issued_supply = int(issued_value)
-        if issued_supply < 0 or issued_supply > MAX_SUPPLY_BASE_UNITS:
+        if issued_supply < 0 or issued_supply > MAX_SUPPLY_NATIVE_UNITS:
             raise LedgerError("persistent issued supply is outside the supply cap")
         if sum(balances.values()) != issued_supply:
             raise LedgerError("persistent balances do not match issued supply")
@@ -82,14 +88,66 @@ class SQLiteNativeLedger(NativeLedger):
         super().__init__(balances)
         self._issued_supply = issued_supply
 
-        for tx_id, sender, recipient, amount in state["transfers"]:
+        self._temporal_evidence = {}
+
+        for row in state["transfers"]:
+            if len(row) == 4:
+                tx_id, sender, recipient, amount = row
+                requested_value = None
+                requested_unit_code = None
+                temporal = (None, None, None, None)
+            elif len(row) == 6:
+                (
+                    tx_id, sender, recipient, amount,
+                    requested_value, requested_unit_code,
+                ) = row
+                temporal = (None, None, None, None)
+            elif len(row) == 10:
+                (
+                    tx_id, sender, recipient, amount,
+                    requested_value, requested_unit_code, *temporal,
+                ) = row
+            else:
+                raise LedgerError("invalid persistent transfer record shape")
+
+            self._temporal_evidence[tx_id] = dict(zip(
+                ("pricing_decision_at", "price_valid_from",
+                 "price_valid_until", "executed_at"), temporal
+            ))
+
             self._transactions[tx_id] = Transfer(
-                tx_id, sender, recipient, int(amount)
+                tx_id, sender, recipient, int(amount),
+                requested_value, requested_unit_code,
             )
 
-        for tx_id, recipient, amount in state["issuances"]:
+        for row in state["issuances"]:
+            if len(row) == 3:
+                tx_id, recipient, amount = row
+                requested_value = None
+                requested_unit_code = None
+                temporal = (None, None, None, None)
+            elif len(row) == 5:
+                (
+                    tx_id, recipient, amount,
+                    requested_value, requested_unit_code,
+                ) = row
+                temporal = (None, None, None, None)
+            elif len(row) == 9:
+                (
+                    tx_id, recipient, amount,
+                    requested_value, requested_unit_code, *temporal,
+                ) = row
+            else:
+                raise LedgerError("invalid persistent issuance record shape")
+
+            self._temporal_evidence[tx_id] = dict(zip(
+                ("pricing_decision_at", "price_valid_from",
+                 "price_valid_until", "executed_at"), temporal
+            ))
+
             self._issuances[tx_id] = Issuance(
-                tx_id, recipient, int(amount)
+                tx_id, recipient, int(amount),
+                requested_value, requested_unit_code,
             )
 
         for row in state["fee_payments"]:
@@ -123,6 +181,7 @@ class SQLiteNativeLedger(NativeLedger):
             old_transactions = {}
             old_issuances = {}
             old_fee_payments = {}
+            old_temporal_evidence = {}
             old_supply = None
         else:
             (
@@ -131,6 +190,7 @@ class SQLiteNativeLedger(NativeLedger):
                 old_transactions,
                 old_issuances,
                 old_fee_payments,
+                old_temporal_evidence,
             ) = previous_state
 
         for old_records, current_records, label in (
@@ -142,6 +202,10 @@ class SQLiteNativeLedger(NativeLedger):
                 if current_records.get(record_id) != old_record:
                     raise LedgerError(f"existing {label} records are immutable")
 
+        for record_id, old_evidence in old_temporal_evidence.items():
+            if self._temporal_evidence.get(record_id) != old_evidence:
+                raise LedgerError("existing transaction temporal evidence is immutable")
+
         for account in old_balances.keys() - self._balances.keys():
             transaction.delete_balance(account)
 
@@ -151,17 +215,40 @@ class SQLiteNativeLedger(NativeLedger):
 
         for tx_id, item in self._transactions.items():
             if tx_id not in old_transactions:
+                evidence = self._temporal_evidence.setdefault(tx_id, {
+                    "pricing_decision_at": None,
+                    "price_valid_from": None,
+                    "price_valid_until": None,
+                    "executed_at": datetime.now(timezone.utc).isoformat(),
+                })
                 transaction.insert_operation(tx_id, "TRANSFER")
                 transaction.insert_transfer(
-                    tx_id, item.sender, item.recipient, item.amount
-                )
+                        tx_id,
+                        item.sender,
+                        item.recipient,
+                        item.amount,
+                        requested_value=item.requested_value,
+                        requested_unit_code=item.requested_unit_code,
+                        **evidence,
+                    )
 
         for tx_id, item in self._issuances.items():
             if tx_id not in old_issuances:
+                evidence = self._temporal_evidence.setdefault(tx_id, {
+                    "pricing_decision_at": None,
+                    "price_valid_from": None,
+                    "price_valid_until": None,
+                    "executed_at": datetime.now(timezone.utc).isoformat(),
+                })
                 transaction.insert_operation(tx_id, "ISSUANCE")
                 transaction.insert_issuance(
-                    tx_id, item.recipient, item.amount
-                )
+                        tx_id,
+                        item.recipient,
+                        item.amount,
+                        requested_value=item.requested_value,
+                        requested_unit_code=item.requested_unit_code,
+                        **evidence,
+                    )
 
         for tx_id, item in self._fee_payments.items():
             if tx_id not in old_fee_payments:
@@ -191,6 +278,7 @@ class SQLiteNativeLedger(NativeLedger):
             self._transactions.copy(),
             self._issuances.copy(),
             self._fee_payments.copy(),
+            {key: value.copy() for key, value in self._temporal_evidence.items()},
         )
 
     def _restore_memory(self, snapshot):
@@ -200,6 +288,7 @@ class SQLiteNativeLedger(NativeLedger):
             self._transactions,
             self._issuances,
             self._fee_payments,
+            self._temporal_evidence,
         ) = snapshot
 
 
@@ -246,6 +335,8 @@ class SQLiteNativeLedger(NativeLedger):
         *,
         before_commit,
         before_operation=None,
+        requested_value=None,
+        requested_unit_code=None,
     ) -> Issuance:
         """Issue once and execute related writes in one SQLite transaction."""
         if not callable(before_commit):
@@ -258,7 +349,11 @@ class SQLiteNativeLedger(NativeLedger):
             if existing is not None:
                 return existing
             return super(SQLiteNativeLedger, self).issue_to(
-                tx_id, recipient, amount
+                tx_id,
+                recipient,
+                amount,
+                requested_value=requested_value,
+                requested_unit_code=requested_unit_code,
             )
 
         return self._run_persisted(
@@ -267,9 +362,47 @@ class SQLiteNativeLedger(NativeLedger):
             _before_commit=before_commit,
         )
 
-    def issue_to(self, tx_id: str, recipient: str, amount: int) -> Issuance:
+    def issue_to(
+        self,
+        tx_id: str,
+        recipient: str,
+        amount: int,
+        *,
+        requested_value=None,
+        requested_unit_code=None,
+    ) -> Issuance:
         return self._run_persisted(
-            super().issue_to, tx_id, recipient, amount
+            super().issue_to,
+            tx_id,
+            recipient,
+            amount,
+            requested_value=requested_value,
+            requested_unit_code=requested_unit_code,
+        )
+
+    def issue_to_unit(
+        self,
+        tx_id: str,
+        recipient: str,
+        amount: int,
+        unit_code: str,
+        *,
+        transaction_time: datetime,
+        expected_version=None,
+    ) -> Issuance:
+        """Convert an exact registered unit amount before persistent issuance."""
+        base_units = self._adapter.convert_value_unit_to_base_units(
+            amount,
+            unit_code,
+            transaction_time,
+            expected_version=expected_version,
+        )
+        return self.issue_to(
+            tx_id,
+            recipient,
+            base_units,
+            requested_value=str(amount),
+            requested_unit_code=unit_code,
         )
 
     def _transfer_current_state(self, tx: Transfer) -> Transfer:
@@ -282,6 +415,40 @@ class SQLiteNativeLedger(NativeLedger):
                 "transaction ID has already been used"
             )
         return super().transfer(tx)
+
+    def transfer_in_unit(
+        self,
+        tx_id: str,
+        sender: str,
+        recipient: str,
+        amount: int,
+        unit_code: str,
+        *,
+        transaction_time: datetime,
+        expected_version=None,
+        outbox_destination=None,
+        outbox_payload=None,
+    ) -> Transfer:
+        """Convert an exact registered unit amount before persistent transfer."""
+        base_units = self._adapter.convert_value_unit_to_base_units(
+            amount,
+            unit_code,
+            transaction_time,
+            expected_version=expected_version,
+        )
+        tx = Transfer(
+            tx_id,
+            sender,
+            recipient,
+            base_units,
+            str(amount),
+            unit_code,
+        )
+        return self.transfer(
+            tx,
+            outbox_destination=outbox_destination,
+            outbox_payload=outbox_payload,
+        )
 
     def transfer(
         self,
@@ -372,6 +539,8 @@ class SQLiteNativeLedger(NativeLedger):
                     "sender": result.sender,
                     "recipient": result.recipient,
                     "amount": result.amount,
+                    "requested_value": result.requested_value,
+                    "requested_unit_code": result.requested_unit_code,
                 },
                 sort_keys=True,
                 separators=(",", ":"),

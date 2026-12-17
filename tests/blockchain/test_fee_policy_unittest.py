@@ -3,7 +3,7 @@
 import unittest
 
 from financial_core.blockchain.fee_policy import FeePolicy
-from financial_core.twofunc.supply import drika_to_base_units
+from financial_core.twofunc.supply import drika_to_native_units
 
 
 class TestFeePolicy(unittest.TestCase):
@@ -27,7 +27,7 @@ class TestFeePolicy(unittest.TestCase):
         self.assertEqual(quote.fee_drika, 20)
         self.assertEqual(
             quote.fee_base_units,
-            drika_to_base_units(20),
+            drika_to_native_units(20),
         )
 
     def test_operation_can_have_a_different_base_fee(self):

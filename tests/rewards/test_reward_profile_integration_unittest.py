@@ -13,7 +13,7 @@ from financial_core.idempotency.generic_sqlite_store import (
 )
 from financial_core.profiles.daily_profile import DailyProfileStore
 from financial_core.rewards.executor import RewardExecutor
-from financial_core.valuation.twofunc_base_price_provider import TwofuncBasePriceProvider
+
 
 
 class FakeUVIAdapter:
@@ -33,6 +33,27 @@ class FakeIntegrityProvider:
         return SimpleNamespace(hash_value=f"hash-{request.operation_id}")
 
 
+
+
+class FakeApprovedValuationProvider:
+    """Test-only approved valuation; never used by production code."""
+
+    def get_value(self, request):
+        from financial_core.contracts.valuation import ValuationResult
+
+        return ValuationResult(
+            asset=request.asset,
+            quote_asset=request.quote_asset,
+            price="1",
+            timestamp=request.timestamp,
+            source="APPROVED_BASE_PRICE_POLICY",
+            verified=True,
+            metadata={
+                "policy_id": "2FUNC_BASE_PRICE_PRE_LISTING",
+                "policy_version": "1.0.0",
+            },
+        )
+
 class RewardProfileIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -45,7 +66,7 @@ class RewardProfileIntegrationTests(unittest.TestCase):
         self.uvi = FakeUVIAdapter()
 
         self.executor = RewardExecutor(
-            valuation_provider=TwofuncBasePriceProvider(),
+            valuation_provider=FakeApprovedValuationProvider(),
             uvi_adapter=self.uvi,
             idempotency_store=self.idempotency,
             integrity_provider=FakeIntegrityProvider(),

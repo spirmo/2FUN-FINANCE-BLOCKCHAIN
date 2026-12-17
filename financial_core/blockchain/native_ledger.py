@@ -1,6 +1,7 @@
-"""In-memory native 2FUNC ledger using exact integer base units."""
+"""In-memory Native Ledger with Drika-denominated balances and exact scaled-integer storage."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from financial_core.blockchain.fee_policy import FeeQuote
 from financial_core.interfaces.native_ledger import (
@@ -9,8 +10,9 @@ from financial_core.interfaces.native_ledger import (
     LedgerError,
 )
 from financial_core.twofunc.supply import (
-    MAX_SUPPLY_BASE_UNITS,
-    drika_to_base_units,
+    MAX_SUPPLY_NATIVE_UNITS,
+    decimal_drika_to_native_units,
+    drika_to_native_units,
 )
 
 
@@ -20,12 +22,14 @@ class InsufficientBalance(LedgerError):
 
 @dataclass(frozen=True)
 class Transfer:
-    """Transfer amount is expressed in native base units."""
+    """Transfer amount is Drika value represented in exact integer base units."""
 
     tx_id: str
     sender: str
     recipient: str
     amount: int
+    requested_value: str = None
+    requested_unit_code: str = None
 
     @classmethod
     def in_drika(
@@ -33,14 +37,16 @@ class Transfer:
         tx_id: str,
         sender: str,
         recipient: str,
-        amount_drika: int,
+        amount_drika: int | Decimal,
     ) -> "Transfer":
-        """Build a transfer from an exact whole-Drika amount."""
+        """Build a transfer using exact Drika-to-base-unit conversion."""
         return cls(
             tx_id=tx_id,
             sender=sender,
             recipient=recipient,
-            amount=drika_to_base_units(amount_drika),
+            amount=decimal_drika_to_native_units(amount_drika),
+            requested_value=str(amount_drika),
+            requested_unit_code="DRIKA",
         )
 
 
@@ -61,8 +67,10 @@ class FeePayment:
 class NativeLedger:
     """In-memory ledger primitive, not a persistent blockchain.
 
-    Balances and transfers use integer native base units.
-    This primitive does not mint coins or decide genesis allocations.
+    Balances and transfers are denominated in Drika. Integer base units
+    are only their exact scaled representation and preserve fractional
+    Drika precision. This primitive does not mint coins or decide genesis
+    allocations.
     """
 
     def __init__(self, initial_balances=None):
@@ -80,7 +88,7 @@ class NativeLedger:
             if amount < 0:
                 raise LedgerError("balances cannot be negative")
 
-        if sum(balances.values()) > MAX_SUPPLY_BASE_UNITS:
+        if sum(balances.values()) > MAX_SUPPLY_NATIVE_UNITS:
             raise LedgerError(
                 "ledger balances exceed the maximum 2FUNC supply"
             )
@@ -105,9 +113,9 @@ class NativeLedger:
     @property
     def remaining_supply(self) -> int:
         """Remaining issuable supply in native base units."""
-        return MAX_SUPPLY_BASE_UNITS - self._issued_supply
+        return MAX_SUPPLY_NATIVE_UNITS - self._issued_supply
 
-    def issue_to(self, tx_id: str, recipient: str, amount: int) -> Issuance:
+    def issue_to(self, tx_id: str, recipient: str, amount: int, *, requested_value=None, requested_unit_code=None) -> Issuance:
         """Issue native 2FUNC to an account under the global supply cap.
 
         Amount is expressed in integer base units. All validation completes
@@ -125,14 +133,27 @@ class NativeLedger:
         if amount <= 0:
             raise LedgerError("issuance amount must be positive")
 
+        if (requested_value is None) != (requested_unit_code is None):
+            raise LedgerError("requested value and unit code must be provided together")
+        if requested_value is not None:
+            if not isinstance(requested_value, str) or not requested_value.strip():
+                raise LedgerError("requested value must be a non-empty string")
+            if not isinstance(requested_unit_code, str) or not requested_unit_code.strip():
+                raise LedgerError("requested unit code must be a non-empty string")
         if tx_id in self._transactions or tx_id in self._issuances:
             raise DuplicateTransaction("transaction ID has already been used")
 
-        if amount > MAX_SUPPLY_BASE_UNITS - self._issued_supply:
+        if amount > MAX_SUPPLY_NATIVE_UNITS - self._issued_supply:
             raise LedgerError("issuance would exceed the maximum 2FUNC supply")
 
         recipient_balance = self.balance_of(recipient)
-        issuance = Issuance(tx_id=tx_id, recipient=recipient, amount=amount)
+        issuance = Issuance(
+            tx_id=tx_id,
+            recipient=recipient,
+            amount=amount,
+            requested_value=requested_value,
+            requested_unit_code=requested_unit_code,
+        )
 
         # Atomic in-memory state transition after all validations succeed.
         self._balances[recipient] = recipient_balance + amount
@@ -180,6 +201,20 @@ class NativeLedger:
         if tx.amount <= 0:
             raise LedgerError("amount must be positive")
 
+        if (tx.requested_value is None) != (
+            tx.requested_unit_code is None
+        ):
+            raise LedgerError("requested value and unit code must be provided together")
+
+        if tx.requested_value is not None:
+            if (
+                not isinstance(tx.requested_value, str)
+                or not tx.requested_value.strip()
+                or not isinstance(tx.requested_unit_code, str)
+                or not tx.requested_unit_code.strip()
+            ):
+                raise LedgerError("requested value metadata is invalid")
+
         if tx.tx_id in self._transactions:
             raise DuplicateTransaction(
                 "transaction ID has already been used"
@@ -200,7 +235,7 @@ class NativeLedger:
                 "insufficient 2FUNC balance for transfer and fee"
             )
 
-        if self.total_balances > MAX_SUPPLY_BASE_UNITS:
+        if self.total_balances > MAX_SUPPLY_NATIVE_UNITS:
             raise LedgerError(
                 "ledger balances exceed the maximum supply"
             )
@@ -259,7 +294,7 @@ class NativeLedger:
         ):
             raise LedgerError("fee Drika amount is invalid")
 
-        expected_fee_base_units = drika_to_base_units(
+        expected_fee_base_units = drika_to_native_units(
             fee_quote.fee_drika
         )
 

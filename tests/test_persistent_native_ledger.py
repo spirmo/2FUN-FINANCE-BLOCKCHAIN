@@ -15,7 +15,7 @@ from financial_core.blockchain.persistent_native_ledger import (
 )
 from financial_core.twofunc.supply import (
     BASE_UNITS_PER_2FUNC,
-    BASE_UNITS_PER_DRIKA,
+    NATIVE_UNITS_PER_DRIKA,
 )
 
 
@@ -60,8 +60,12 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             self.assertEqual(reopened.balance_of("alice"), 70)
             self.assertEqual(reopened.balance_of("bob"), 50)
             self.assertEqual(reopened.issued_supply, 120)
-            with self.assertRaises(DuplicateTransaction):
-                reopened.transfer(Transfer("TX-1", "alice", "bob", 30))
+            replay_result = reopened.transfer(
+                Transfer("TX-1", "alice", "bob", 30)
+            )
+            self.assertEqual(replay_result.tx_id, "TX-1")
+            self.assertEqual(reopened.balance_of("alice"), 70)
+            self.assertEqual(reopened.balance_of("bob"), 50)
         finally:
             reopened.close()
 
@@ -75,7 +79,7 @@ class PersistentNativeLedgerTests(unittest.TestCase):
             operation_type="TRANSFER",
             resource_units=0,
         )
-        initial_balance = BASE_UNITS_PER_DRIKA + 1000
+        initial_balance = NATIVE_UNITS_PER_DRIKA + 1000
         ledger = SQLiteNativeLedger(
             self.db_path, {"alice": initial_balance, "bob": 0}
         )

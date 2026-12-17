@@ -9,17 +9,17 @@ from financial_core.blockchain.native_ledger import (
     Transfer,
 )
 from financial_core.twofunc.supply import (
-    BASE_UNITS_PER_2FUNC,
-    BASE_UNITS_PER_DRIKA,
-    MAX_SUPPLY_BASE_UNITS,
+    NATIVE_UNITS_PER_2FUNC,
+    NATIVE_UNITS_PER_DRIKA,
+    MAX_SUPPLY_NATIVE_UNITS,
 )
 
 
 class NativeLedgerTests(unittest.TestCase):
     def setUp(self):
         self.ledger = NativeLedger({
-            "alice": 100 * BASE_UNITS_PER_2FUNC,
-            "bob": 20 * BASE_UNITS_PER_2FUNC,
+            "alice": 100 * NATIVE_UNITS_PER_2FUNC,
+            "bob": 20 * NATIVE_UNITS_PER_2FUNC,
         })
 
     def make_fee_quote(self, operation_type="TRANSFER", resource_units=5):
@@ -35,19 +35,19 @@ class NativeLedgerTests(unittest.TestCase):
         )
 
     def test_transfer_moves_exact_base_units(self):
-        amount = 30 * BASE_UNITS_PER_2FUNC
+        amount = 30 * NATIVE_UNITS_PER_2FUNC
         self.ledger.transfer(Transfer("tx-1", "alice", "bob", amount))
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            70 * BASE_UNITS_PER_2FUNC,
+            70 * NATIVE_UNITS_PER_2FUNC,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            50 * BASE_UNITS_PER_2FUNC,
+            50 * NATIVE_UNITS_PER_2FUNC,
         )
         self.assertEqual(
             self.ledger.total_balances,
-            120 * BASE_UNITS_PER_2FUNC,
+            120 * NATIVE_UNITS_PER_2FUNC,
         )
 
     def test_drika_transfer_uses_exact_conversion(self):
@@ -56,39 +56,39 @@ class NativeLedgerTests(unittest.TestCase):
         )
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            100 * BASE_UNITS_PER_2FUNC - 25 * BASE_UNITS_PER_DRIKA,
+            100 * NATIVE_UNITS_PER_2FUNC - 25 * NATIVE_UNITS_PER_DRIKA,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            20 * BASE_UNITS_PER_2FUNC + 25 * BASE_UNITS_PER_DRIKA,
+            20 * NATIVE_UNITS_PER_2FUNC + 25 * NATIVE_UNITS_PER_DRIKA,
         )
 
     def test_insufficient_balance_changes_nothing(self):
         with self.assertRaises(InsufficientBalance):
             self.ledger.transfer(
-                Transfer("tx-2", "alice", "bob", 101 * BASE_UNITS_PER_2FUNC)
+                Transfer("tx-2", "alice", "bob", 101 * NATIVE_UNITS_PER_2FUNC)
             )
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            100 * BASE_UNITS_PER_2FUNC,
+            100 * NATIVE_UNITS_PER_2FUNC,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            20 * BASE_UNITS_PER_2FUNC,
+            20 * NATIVE_UNITS_PER_2FUNC,
         )
 
     def test_duplicate_transaction_is_rejected(self):
-        tx = Transfer("tx-3", "alice", "bob", 10 * BASE_UNITS_PER_2FUNC)
+        tx = Transfer("tx-3", "alice", "bob", 10 * NATIVE_UNITS_PER_2FUNC)
         self.ledger.transfer(tx)
         with self.assertRaises(DuplicateTransaction):
             self.ledger.transfer(tx)
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            90 * BASE_UNITS_PER_2FUNC,
+            90 * NATIVE_UNITS_PER_2FUNC,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            30 * BASE_UNITS_PER_2FUNC,
+            30 * NATIVE_UNITS_PER_2FUNC,
         )
 
     def test_zero_and_negative_amounts_are_rejected(self):
@@ -110,7 +110,7 @@ class NativeLedgerTests(unittest.TestCase):
 
     def test_initial_balances_cannot_exceed_supply(self):
         with self.assertRaises(LedgerError):
-            NativeLedger({"alice": MAX_SUPPLY_BASE_UNITS + 1})
+            NativeLedger({"alice": MAX_SUPPLY_NATIVE_UNITS + 1})
 
     def test_invalid_initial_balance_is_rejected(self):
         with self.assertRaises(LedgerError):
@@ -118,17 +118,17 @@ class NativeLedgerTests(unittest.TestCase):
 
     def test_failed_transfer_does_not_consume_transaction_id(self):
         tx = Transfer(
-            "tx-retry", "alice", "bob", 101 * BASE_UNITS_PER_2FUNC
+            "tx-retry", "alice", "bob", 101 * NATIVE_UNITS_PER_2FUNC
         )
         with self.assertRaises(InsufficientBalance):
             self.ledger.transfer(tx)
 
         self.ledger.transfer(
-            Transfer("tx-retry", "alice", "bob", 10 * BASE_UNITS_PER_2FUNC)
+            Transfer("tx-retry", "alice", "bob", 10 * NATIVE_UNITS_PER_2FUNC)
         )
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            90 * BASE_UNITS_PER_2FUNC,
+            90 * NATIVE_UNITS_PER_2FUNC,
         )
 
     def test_transfer_and_fee_are_recorded_together(self):
@@ -146,14 +146,14 @@ class NativeLedgerTests(unittest.TestCase):
 
         self.assertEqual(
             self.ledger.balance_of("alice"),
-            100 * BASE_UNITS_PER_2FUNC
-            - 100 * BASE_UNITS_PER_DRIKA
+            100 * NATIVE_UNITS_PER_2FUNC
+            - 100 * NATIVE_UNITS_PER_DRIKA
             - quote.fee_base_units,
         )
         self.assertEqual(
             self.ledger.balance_of("bob"),
-            20 * BASE_UNITS_PER_2FUNC
-            + 100 * BASE_UNITS_PER_DRIKA,
+            20 * NATIVE_UNITS_PER_2FUNC
+            + 100 * NATIVE_UNITS_PER_DRIKA,
         )
         self.assertEqual(
             self.ledger.balance_of("treasury"),
@@ -174,7 +174,7 @@ class NativeLedgerTests(unittest.TestCase):
             "tx-combined-insufficient",
             "alice",
             "bob",
-            100 * BASE_UNITS_PER_2FUNC,
+            100 * NATIVE_UNITS_PER_2FUNC,
         )
         before = {
             account: self.ledger.balance_of(account)
@@ -210,7 +210,7 @@ class NativeLedgerTests(unittest.TestCase):
             "tx-fee-retry",
             "alice",
             "bob",
-            100 * BASE_UNITS_PER_2FUNC,
+            100 * NATIVE_UNITS_PER_2FUNC,
         )
 
         with self.assertRaises(InsufficientBalance):

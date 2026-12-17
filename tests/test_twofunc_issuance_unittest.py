@@ -6,15 +6,15 @@ from financial_core.interfaces.native_ledger import (
 )
 from financial_core.blockchain.native_ledger import NativeLedger
 from financial_core.twofunc.supply import (
-    BASE_UNITS_PER_2FUNC,
-    MAX_SUPPLY_BASE_UNITS,
+    NATIVE_UNITS_PER_2FUNC,
+    MAX_SUPPLY_NATIVE_UNITS,
 )
 
 
 class TestNativeTwoFuncIssuance(unittest.TestCase):
     def test_successful_issuance_updates_balance_and_supply(self):
         ledger = NativeLedger()
-        amount = 7 * BASE_UNITS_PER_2FUNC
+        amount = 7 * NATIVE_UNITS_PER_2FUNC
 
         record = ledger.issue_to("ISSUE-001", "alice", amount)
 
@@ -26,20 +26,20 @@ class TestNativeTwoFuncIssuance(unittest.TestCase):
         self.assertEqual(ledger.total_balances, amount)
         self.assertEqual(
             ledger.remaining_supply,
-            MAX_SUPPLY_BASE_UNITS - amount,
+            MAX_SUPPLY_NATIVE_UNITS - amount,
         )
         self.assertEqual(ledger.issuance_for("ISSUE-001"), record)
         self.assertTrue(ledger.transaction_exists("ISSUE-001"))
 
     def test_initial_balances_count_as_issued_supply(self):
-        initial = {"genesis": 3 * BASE_UNITS_PER_2FUNC}
+        initial = {"genesis": 3 * NATIVE_UNITS_PER_2FUNC}
         ledger = NativeLedger(initial)
 
         self.assertEqual(ledger.issued_supply, sum(initial.values()))
         self.assertEqual(ledger.total_balances, ledger.issued_supply)
 
     def test_issuance_cannot_exceed_supply_cap(self):
-        ledger = NativeLedger({"genesis": MAX_SUPPLY_BASE_UNITS})
+        ledger = NativeLedger({"genesis": MAX_SUPPLY_NATIVE_UNITS})
         before = (ledger.balance_of("genesis"), ledger.issued_supply)
 
         with self.assertRaises(LedgerError):

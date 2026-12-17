@@ -15,18 +15,47 @@ from financial_core.idempotency.generic_sqlite_store import (
 from financial_core.integrations.uvi_earn_adapter import UVIEarnAdapter
 from financial_core.profiles.daily_profile import DailyProfileStore
 from financial_core.rewards.executor import RewardExecutor
-from financial_core.valuation.twofunc_base_price_provider import TwofuncBasePriceProvider
+
 from platform_core.universal_value.ledger.value_ledger import ValueLedger
 
 
 class FakeIntegrityProvider:
-    """Keep this test focused on Reward-to-UVI integration."""
+    """Capture integrity input for focused provenance assertions."""
+
+    def __init__(self):
+        self.requests = []
 
     def generate(self, request):
+        self.requests.append(request)
         return SimpleNamespace(
             hash_value=f"test-integrity-{request.operation_id}"
         )
 
+
+
+
+class FakeApprovedValuationProvider:
+    """Test-only approved valuation; never used by production code."""
+
+    def get_value(self, request):
+        from financial_core.contracts.valuation import ValuationResult
+
+        return ValuationResult(
+            asset=request.asset,
+            quote_asset=request.quote_asset,
+            price="1",
+            timestamp=request.timestamp,
+            source="APPROVED_BASE_PRICE_POLICY",
+            verified=True,
+            metadata={
+                "policy_id": "2FUNC_BASE_PRICE_PRE_LISTING",
+                "policy_version": "1.0.0",
+                "base_price_numerator": "CONFIDENTIAL_SENTINEL",
+                "base_price_denominator": "CONFIDENTIAL_SENTINEL",
+                "confidential": True,
+                "public_disclosure": False,
+            },
+        )
 
 class RewardRealUVIIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -59,7 +88,7 @@ class RewardRealUVIIntegrationTests(unittest.TestCase):
         )
 
         self.executor = RewardExecutor(
-            valuation_provider=TwofuncBasePriceProvider(),
+            valuation_provider=FakeApprovedValuationProvider(),
             uvi_adapter=self.uvi_adapter,
             idempotency_store=self.idempotency,
             integrity_provider=FakeIntegrityProvider(),
@@ -106,10 +135,65 @@ class RewardRealUVIIntegrationTests(unittest.TestCase):
         self.assertEqual(entry.transaction_id, first.uvi_transaction_id)
 
         entry_metadata = dict(entry.metadata or {})
+
+        self.assertEqual(len(self.executor._integrity_provider.requests), 1)
+        integrity_payload = dict(
+            self.executor._integrity_provider.requests[0].payload
+        )
+
+        expected_provenance = {
+            "valuation_source": "APPROVED_BASE_PRICE_POLICY",
+            "valuation_timestamp": entry_metadata["valuation_timestamp"],
+            "valuation_verified": True,
+            "valuation_policy_id": "2FUNC_BASE_PRICE_PRE_LISTING",
+            "valuation_policy_version": "1.0.0",
+        }
+        for key, value in expected_provenance.items():
+            self.assertEqual(integrity_payload.get(key), value)
+
+        for forbidden_key in (
+            "valuation_metadata",
+            "base_price_numerator",
+            "base_price_denominator",
+            "reference_price",
+            "current_price",
+            "adjustment_factor",
+        ):
+            self.assertNotIn(forbidden_key, entry_metadata)
+
+        self.assertNotIn("valuation_metadata", integrity_payload)
+        self.assertNotIn("base_price_numerator", integrity_payload)
+        self.assertNotIn("base_price_denominator", integrity_payload)
+        self.assertNotIn("CONFIDENTIAL_SENTINEL", repr(integrity_payload))
+
         self.assertEqual(
             entry_metadata.get("financial_core_operation_id"),
             request.operation_id,
         )
+        self.assertEqual(
+            entry_metadata.get("valuation_source"),
+            "APPROVED_BASE_PRICE_POLICY",
+        )
+        self.assertIsInstance(
+            entry_metadata.get("valuation_timestamp"), str
+        )
+        self.assertTrue(entry_metadata["valuation_timestamp"].strip())
+        self.assertIs(entry_metadata.get("valuation_verified"), True)
+        self.assertEqual(
+            entry_metadata.get("valuation_policy_id"),
+            "2FUNC_BASE_PRICE_PRE_LISTING",
+        )
+        self.assertEqual(
+            entry_metadata.get("valuation_policy_version"),
+            "1.0.0",
+        )
+        for forbidden_key in (
+            "valuation_metadata",
+            "reference_price",
+            "current_price",
+            "adjustment_factor",
+        ):
+            self.assertNotIn(forbidden_key, entry_metadata)
 
         summary = self.profile.daily_summary(
             request.user_id,
